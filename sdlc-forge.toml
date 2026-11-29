@@ -1,0 +1,31 @@
+# SDLC Forge configuration. Environment variables override this file:
+# SDLC_<KEY> for [server] keys, SDLC_<SECTION>__<KEY> for others (e.g. SDLC_POLICY__COVERAGE_MIN=90).
+
+[server]
+workspace_root = "D:/My_reaL_PROJECTS/workspace"
+# database_url = "postgresql+psycopg://user@localhost/sdlc"   # default: SQLite in <workspace>/.sdlc/state.db
+transport = "stdio"              # or "streamable-http"
+http_host = "127.0.0.1"
+http_port = 8765
+# http_token: set SDLC_HTTP_TOKEN in the environment instead of writing it here.
+log_level = "INFO"
+toolsets = ["core", "project", "requirements", "planning", "architecture", "backend", "frontend",
+            "database", "quality", "testing", "security", "vcs", "cicd", "containers",
+            "environments", "deploy", "release", "docs", "handover"]
+
+[policy]
+protected_envs = ["prod"]
+coverage_min = 80
+block_on_severity = "high"
+require_confirmation = ["deploy:prod", "git_push", "db_downgrade", "release_publish"]
+confirmation_ttl_seconds = 300
+
+[runner]
+default_timeout_seconds = 600
+max_output_bytes = 64000
+max_concurrent_processes = 4
+
+[providers]
+deploy = "compose"
+vcs_host = "none"
+tracker = "internal"

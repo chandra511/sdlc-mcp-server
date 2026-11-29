@@ -1,0 +1,11 @@
+# Threat model: {{ project.name }}
+
+*STRIDE analysis generated {{ generated_at }} by SDLC Forge. Score = likelihood × impact (1-25); 12 or more must not stay open.*
+
+| Key | Category | Threat | Target | Score | Status | Mitigation |
+|---|---|---|---|---|---|---|
+{% for t in threats %}
+| {{ t.key }} | {{ t.category.replace("_", " ") }} | {{ t.title|cell }} | {{ t.target|cell }} | {{ t.score }} ({{ t.level }}) | {{ t.status }} | {{ (t.mitigation or t.description)|cell }} |
+{% else %}
+| - | | _No threats recorded._ | | | | |
+{% endfor %}

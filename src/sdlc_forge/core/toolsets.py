@@ -1,0 +1,155 @@
+"""Toolsets: named groups of tools that can be switched on and off at runtime.
+
+About 150 tools is too many for most MCP clients to choose from well, so tools
+are registered into toolsets and only enabled toolsets are exposed. Changing
+the set sends ``notifications/tools/list_changed``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any, TypeVar
+
+from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
+
+from sdlc_forge.core.errors import ToolsetError
+
+F = TypeVar("F", bound=Callable[..., Any])
+
+# Every toolset from the plan. Ones without registered tools are reported as "planned".
+CATALOG: dict[str, str] = {
+    "core": "Server info, host prerequisite checks, toolsets, audit log, run logs",
+    "project": "Projects and lifecycle phase gates",
+    "requirements": "Stakeholders, requirements, validation, traceability",
+    "planning": "Epics, stories, tasks, sprints, risks, roadmap",
+    "architecture": "ADRs, components, C4 diagrams, API and data-model design",
+    "backend": "FastAPI backend scaffolding and code generation",
+    "frontend": "React + Vite frontend scaffolding and code generation",
+    "database": "SQLAlchemy models, Alembic migrations, seed, backup/restore",
+    "quality": "Lint, format, typecheck, complexity, pre-commit, code review",
+    "testing": "Test plans, test runs, coverage, defects, UAT",
+    "security": "Threat model, SAST, dependency audit, secret scan, SBOM, DAST",
+    "vcs": "Git branches, commits, pushes, pull requests",
+    "cicd": "CI/CD pipeline generation, validation and local runs",
+    "containers": "Dockerfiles, compose, image builds, Kubernetes manifests",
+    "environments": "Environments, config, secrets, env up/down/health",
+    "deploy": "Deployments, promotion, rollback",
+    "release": "Versioning, changelog, release candidates, publish, hotfix",
+    "ops": "Observability, logs, metrics, SLOs, incidents, backups",
+    "docs": "Documentation generation and docs site",
+    "handover": "Client handover package, license report, training material",
+    "governance": "Audit export, policies, compliance checklists",
+}
+
+
+@dataclass
+class ToolSpec:
+    name: str
+    fn: Callable[..., Any]
+    title: str | None = None
+    description: str | None = None
+    annotations: ToolAnnotations | None = None
+
+
+@dataclass
+class Toolset:
+    name: str
+    description: str
+    tools: list[ToolSpec] = field(default_factory=list)
+
+
+class ToolsetManager:
+    def __init__(self, server: MCPServer) -> None:
+        self.server = server
+        self.toolsets: dict[str, Toolset] = {n: Toolset(n, d) for n, d in CATALOG.items()}
+        self.enabled: set[str] = set()
+
+    def tool(
+        self,
+        toolset: str,
+        *,
+        name: str | None = None,
+        title: str | None = None,
+        description: str | None = None,
+        read_only: bool = False,
+        destructive: bool = False,
+        idempotent: bool = False,
+        open_world: bool = False,
+    ) -> Callable[[F], F]:
+        if toolset not in self.toolsets:
+            raise ToolsetError(f"unknown toolset {toolset!r}")
+
+        def decorator(fn: F) -> F:
+            spec = ToolSpec(
+                name=name or fn.__name__,
+                fn=fn,
+                title=title,
+                description=description,
+                annotations=ToolAnnotations(
+                    title=title,
+                    read_only_hint=read_only,
+                    destructive_hint=destructive,
+                    idempotent_hint=idempotent,
+                    open_world_hint=open_world,
+                ),
+            )
+            self.toolsets[toolset].tools.append(spec)
+            if toolset in self.enabled:
+                self._add(spec)
+            return fn
+
+        return decorator
+
+    def _add(self, spec: ToolSpec) -> None:
+        self.server.add_tool(
+            spec.fn,
+            name=spec.name,
+            title=spec.title,
+            description=spec.description,
+            annotations=spec.annotations,
+        )
+
+    def _validate(self, names: list[str]) -> list[str]:
+        unknown = [n for n in names if n not in self.toolsets]
+        if unknown:
+            raise ToolsetError(f"unknown toolset(s): {', '.join(unknown)}; known: {', '.join(self.toolsets)}")
+        return names
+
+    def enable(self, names: list[str]) -> list[str]:
+        """Enable toolsets; returns the names that were newly enabled."""
+        changed = []
+        for n in self._validate(names):
+            if n in self.enabled:
+                continue
+            self.enabled.add(n)
+            for spec in self.toolsets[n].tools:
+                self._add(spec)
+            changed.append(n)
+        return changed
+
+    def disable(self, names: list[str]) -> list[str]:
+        changed = []
+        for n in self._validate(names):
+            if n == "core":
+                raise ToolsetError("the core toolset cannot be disabled")
+            if n not in self.enabled:
+                continue
+            self.enabled.discard(n)
+            for spec in self.toolsets[n].tools:
+                self.server.remove_tool(spec.name)
+            changed.append(n)
+        return changed
+
+    def describe(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "name": ts.name,
+                "description": ts.description,
+                "enabled": ts.name in self.enabled,
+                "status": "available" if ts.tools else "planned",
+                "tools": [t.name for t in ts.tools],
+            }
+            for ts in self.toolsets.values()
+        ]

@@ -1,0 +1,119 @@
+# Product Requirements Document: {{ project.name }}
+
+| | |
+|---|---|
+| Project | `{{ project.slug }}` |
+| Version | {{ project.version }} |
+| Phase | {{ project.phase }} |
+| Methodology | {{ project.methodology }} |
+| Generated | {{ generated_at }} by SDLC Forge |
+
+## 1. Vision
+{{ project.vision or "_No vision recorded yet._" }}
+
+{% if project.description %}
+## 2. Background
+{{ project.description }}
+
+{% endif %}
+## 3. Stakeholders
+{% if stakeholders %}
+| Name | Role | RACI | Contact |
+|---|---|---|---|
+{% for st in stakeholders %}
+| {{ st.name|cell }} | {{ st.role|cell }} | {{ st.raci }} | {{ st.contact|cell }} |
+{% endfor %}
+{% else %}
+_No stakeholders recorded._
+{% endif %}
+
+## 4. Functional requirements
+{% for prio, label in [("must", "Must have"), ("should", "Should have"), ("could", "Could have"), ("wont", "Won't have (this release)")] %}
+{% set group = functional | selectattr("priority", "equalto", prio) | list %}
+{% if group %}
+### {{ label }}
+{% for r in group %}
+#### {{ r.key }}: {{ r.title }}
+*Status: {{ r.status }}{% if r.source %} · Source: {{ r.source }}{% endif %}*
+
+{{ r.description or "_No description._" }}
+
+{% if r.acceptance_criteria %}
+**Acceptance criteria**
+{% for c in r.acceptance_criteria %}
+- {{ c }}
+{% endfor %}
+{% endif %}
+{% if r.rationale %}
+**Rationale:** {{ r.rationale }}
+{% endif %}
+
+{% endfor %}
+{% endif %}
+{% endfor %}
+{% if not functional %}
+_No functional requirements recorded._
+{% endif %}
+
+## 5. Non-functional requirements
+{% if non_functional %}
+| Key | Category | Requirement | Priority | Acceptance criteria |
+|---|---|---|---|---|
+{% for r in non_functional %}
+| {{ r.key }} | {{ r.nfr_category }} | {{ (r.title ~ (": " ~ r.description if r.description else ""))|cell }} | {{ r.priority }} | {{ r.acceptance_criteria|join("; ")|cell }} |
+{% endfor %}
+{% else %}
+_No non-functional requirements recorded._
+{% endif %}
+
+## 6. Constraints
+{% for r in constraints %}
+- **{{ r.key }}** {{ r.title }}{% if r.description %}: {{ r.description }}{% endif %}
+
+{% else %}
+_No constraints recorded._
+
+{% endfor %}
+## 7. Epics and user stories
+{% if epics or stories %}
+{% for e in epics %}
+### {{ e.key }}: {{ e.title }}
+{{ e.description }}
+
+{% for st in stories if st.epic == e.key %}
+- **{{ st.key }}** {{ st.statement or st.title }} _({{ st.story_points if st.story_points is not none else "?" }} pts, {{ st.status }}; {{ st.requirements|join(", ") or "no requirements linked" }})_
+{% endfor %}
+
+{% endfor %}
+{% set loose = stories | selectattr("epic", "none") | list %}
+{% if loose %}
+### Stories without an epic
+{% for st in loose %}
+- **{{ st.key }}** {{ st.statement or st.title }} _({{ st.story_points if st.story_points is not none else "?" }} pts, {{ st.status }})_
+{% endfor %}
+{% endif %}
+{% else %}
+_No epics or stories yet._
+{% endif %}
+
+## 8. Risks
+{% if risks %}
+| Key | Risk | Score | Level | Mitigation | Owner | Status |
+|---|---|---|---|---|---|---|
+{% for r in risks %}
+| {{ r.key }} | {{ r.title|cell }} | {{ r.score }} | {{ r.level }} | {{ r.mitigation|cell }} | {{ r.owner|cell }} | {{ r.status }} |
+{% endfor %}
+{% else %}
+_No risks recorded._
+{% endif %}
+
+## 9. Open quality issues
+{% if validation.issues %}
+Requirement validation: **{{ validation.counts.error }} error(s)**, {{ validation.counts.warning }} warning(s).
+
+{% for i in validation.issues %}
+- [{{ i.severity }}] {% if i.requirement %}{{ i.requirement }}: {% endif %}{{ i.message }}
+{% endfor %}
+{% else %}
+No issues found by requirement validation.
+{% endif %}

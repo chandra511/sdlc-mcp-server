@@ -1,0 +1,74 @@
+# Software Requirements Specification: {{ project.name }}
+
+*Structure follows ISO/IEC/IEEE 29148. Generated {{ generated_at }} by SDLC Forge from project `{{ project.slug }}`.*
+
+## 1. Introduction
+### 1.1 Purpose
+This document specifies the requirements for {{ project.name }} (version {{ project.version }}).
+
+### 1.2 Scope
+{{ project.vision or "_Scope not yet defined._" }}
+
+### 1.3 Definitions
+- **MUST / SHOULD / COULD / WON'T**: MoSCoW priority of a requirement.
+- **NFR**: non-functional requirement (quality attribute).
+
+## 2. Overall description
+### 2.1 Product perspective
+{{ project.description or "_Not yet described._" }}
+
+### 2.2 Stakeholders and user classes
+{% for st in stakeholders %}
+- {{ st.name }}: {{ st.role }} (RACI {{ st.raci }})
+{% else %}
+- _None recorded._
+{% endfor %}
+
+### 2.3 Constraints
+{% for r in constraints %}
+- {{ r.key }}: {{ r.title }}{% if r.description %}. {{ r.description }}{% endif %}
+
+{% else %}
+- _None recorded._
+{% endfor %}
+
+## 3. Specific requirements
+### 3.1 Functional requirements
+{% for r in functional %}
+#### {{ r.key }} {{ r.title }}
+- **Priority:** {{ r.priority }} · **Status:** {{ r.status }}
+- **Description:** {{ r.description or "-" }}
+{% if r.acceptance_criteria %}
+- **Verification (acceptance criteria):**
+{% for c in r.acceptance_criteria %}
+  - {{ c }}
+{% endfor %}
+{% endif %}
+
+{% else %}
+_None recorded._
+{% endfor %}
+
+### 3.2 Quality attributes (non-functional requirements)
+{% for cat, items in non_functional | groupby("nfr_category") %}
+#### {{ cat | capitalize }}
+{% for r in items %}
+- **{{ r.key }}** ({{ r.priority }}) {{ r.title }}{% if r.description %}: {{ r.description }}{% endif %}
+
+{% for c in r.acceptance_criteria %}
+  - Verify: {{ c }}
+{% endfor %}
+{% endfor %}
+
+{% else %}
+_None recorded._
+{% endfor %}
+
+## 4. Traceability
+Requirements covered by at least one user story: {{ trace.coverage.with_stories }}/{{ trace.coverage.requirements }} ({{ trace.coverage.percent }}%).
+
+| Requirement | Priority | Stories |
+|---|---|---|
+{% for row in trace.rows %}
+| {{ row.requirement }} | {{ row.priority }} | {{ row.stories | map(attribute="key") | join(", ") or "-" }} |
+{% endfor %}

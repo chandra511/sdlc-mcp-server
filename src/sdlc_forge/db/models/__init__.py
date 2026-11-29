@@ -1,0 +1,30 @@
+"""All ORM models. Import here so Alembic autogenerate sees them."""
+
+from sdlc_forge.db.models.audit import AuditEvent
+from sdlc_forge.db.models.design import ApiEndpoint, ArchitectureDecision, Component, DataEntity, Threat
+from sdlc_forge.db.models.meta import ServerMeta
+from sdlc_forge.db.models.planning import Epic, Risk, Sprint, Task, UserStory
+from sdlc_forge.db.models.project import Environment, GateEvaluation, KeyCounter, Project, Stakeholder
+from sdlc_forge.db.models.requirements import Requirement, story_requirements
+
+__all__ = [
+    "ApiEndpoint",
+    "ArchitectureDecision",
+    "AuditEvent",
+    "Component",
+    "DataEntity",
+    "Environment",
+    "Epic",
+    "GateEvaluation",
+    "KeyCounter",
+    "Project",
+    "Requirement",
+    "Risk",
+    "ServerMeta",
+    "Sprint",
+    "Stakeholder",
+    "Task",
+    "Threat",
+    "UserStory",
+    "story_requirements",
+]

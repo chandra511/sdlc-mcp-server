@@ -1,0 +1,68 @@
+# Architecture: {{ project.name }}
+
+*Generated {{ generated_at }} by SDLC Forge from the design records. Phase: **{{ project.phase }}**.*
+Design review: **{{ "ready" if review.ready else "not ready" }}** ({{ review.counts.error }} error(s), {{ review.counts.warning }} warning(s)).
+
+## 1. System context
+```mermaid
+{{ context_diagram }}```
+
+## 2. Containers
+```mermaid
+{{ container_diagram }}```
+
+| Component | Kind | Technology | Responsibilities | Talks to |
+|---|---|---|---|---|
+{% for c in components %}
+| **{{ c.name|cell }}** | {{ c.kind }} | {{ c.technology|cell or "-" }} | {{ c.responsibilities|join("; ")|cell or "-" }} | {% for r in c.relations %}{{ r.to }} ({{ r.label }}{% if r.protocol %}, {{ r.protocol }}{% endif %}){% if not loop.last %}; {% endif %}{% else %}-{% endfor %} |
+{% endfor %}
+
+## 3. Architecture decisions
+{% for a in adrs %}
+- [{{ a.id_label }}](../adr/{{ a.file.split("/")[-1] }}) {{ a.title }} (**{{ a.status }}**)
+{% else %}
+_No ADRs yet._
+{% endfor %}
+
+## 4. Data model
+{% if erd %}
+```mermaid
+{{ erd }}```
+{% else %}
+_No entities defined yet._
+{% endif %}
+
+## 5. API
+{% if endpoints %}
+Full contract: [`docs/api/openapi.yaml`](../api/openapi.yaml).
+
+| Method | Path | Summary | Auth | Requirements |
+|---|---|---|---|---|
+{% for e in endpoints %}
+| {{ e.method }} | `{{ e.path }}` | {{ e.summary|cell }} | {{ ("yes" ~ (" (" ~ e.roles|join(", ") ~ ")" if e.roles else "")) if e.auth_required else "public" }} | {{ e.requirement_keys|join(", ") or "-" }} |
+{% endfor %}
+{% else %}
+_No endpoints designed yet._
+{% endif %}
+
+## 6. Quality attributes (NFRs)
+{% for n in nfr %}
+- **{{ n.requirement }}** ({{ n.category }}, {{ n.priority }}) {{ n.title }}
+{% for m in n.design_measures %}
+  - {{ m }}
+{% else %}
+  - _Not addressed yet._
+{% endfor %}
+{% else %}
+_No non-functional requirements._
+{% endfor %}
+
+## 7. Security
+{{ threats|length }} threat(s) in the [threat model](../security/threat-model.md); {{ threats|selectattr("status", "equalto", "open")|list|length }} open.
+
+## 8. Open review findings
+{% for f in review.findings if f.severity != "info" %}
+- [{{ f.severity }}] {{ f.area }}: {{ f.message }}
+{% else %}
+None.
+{% endfor %}

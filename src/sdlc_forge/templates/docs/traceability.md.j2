@@ -1,0 +1,17 @@
+# Traceability matrix: {{ project.name }}
+
+*Generated {{ generated_at }} by SDLC Forge.* Coverage: **{{ trace.coverage.with_stories }}/{{ trace.coverage.requirements }}** active requirements have stories ({{ trace.coverage.percent }}%).
+
+| Requirement | Title | Priority | Status | Stories | Tasks | Tests | Releases |
+|---|---|---|---|---|---|---|---|
+{% for row in trace.rows %}
+| {{ row.requirement }} | {{ row.title|cell }} | {{ row.priority }} | {{ row.status }} | {% for s in row.stories %}{{ s.key }} ({{ s.status }}){% if not loop.last %}, {% endif %}{% else %}-{% endfor %} | {{ row.tasks | length }} | {{ row.tests | length or "-" }} | {{ row.releases | join(", ") or "-" }} |
+{% endfor %}
+
+## Gaps
+{% for g in trace.gaps %}
+- {{ g.type }}: **{{ g.key }}**{% if g.get("priority") %} ({{ g.priority }}){% endif %}
+
+{% else %}
+No gaps found.
+{% endfor %}

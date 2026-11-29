@@ -1,0 +1,48 @@
+# Roadmap: {{ project.name }}
+
+*Generated {{ generated_at }} by SDLC Forge. Current phase: **{{ project.phase }}**.*
+
+## Lifecycle
+{% for ph in phases %}
+- {% if ph == project.phase %}**➜ {{ ph }}** (current){% elif loop.index0 < phase_index %}~~{{ ph }}~~ (done){% else %}{{ ph }}{% endif %}
+
+{% endfor %}
+
+## Sprints
+{% if sprints %}
+```mermaid
+gantt
+    title {{ project.name|mermaid }}
+    dateFormat YYYY-MM-DD
+    section Sprints
+{% for sp in sprints %}
+    {{ sp.name|mermaid }} ({{ sp.committed_points }} pts) :{% if sp.status == "closed" %}done, {% elif sp.status == "active" %}active, {% endif %}sp{{ loop.index }}, {{ sp.start_date }}, {{ sp.end_date }}
+{% endfor %}
+```
+
+| Sprint | Dates | Goal | Status | Committed | Done | Velocity |
+|---|---|---|---|---|---|---|
+{% for sp in sprints %}
+| {{ sp.name|cell }} | {{ sp.start_date }} → {{ sp.end_date }} | {{ sp.goal|cell }} | {{ sp.status }} | {{ sp.committed_points }} | {{ sp.done_points }} | {{ sp.velocity if sp.velocity is not none else "-" }} |
+{% endfor %}
+{% else %}
+_No sprints planned yet._
+{% endif %}
+
+## Epics
+{% if epics %}
+| Epic | Stories | Points | Done | Progress |
+|---|---|---|---|---|
+{% for e in epics %}
+| {{ e.key }} {{ e.title|cell }} | {{ e.stories }} | {{ e.points }} | {{ e.done_points }} | {{ e.progress_percent }}% |
+{% endfor %}
+{% else %}
+_No epics yet._
+{% endif %}
+
+## Forecast
+{% if forecast %}
+Remaining backlog: **{{ forecast.remaining_points }} points**. Average velocity {{ forecast.average_velocity }} points/sprint → about **{{ forecast.sprints_needed }} more sprint(s)**.
+{% else %}
+Not enough history to forecast (needs at least one closed sprint with a velocity).
+{% endif %}

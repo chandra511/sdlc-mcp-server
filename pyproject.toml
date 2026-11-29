@@ -1,0 +1,61 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sdlc-forge"
+version = "0.1.0"
+description = "An MCP server that runs the full software delivery lifecycle: requirements to release."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+    "mcp>=2.3,<3",
+    "sqlalchemy>=2.0,<3",
+    "alembic>=1.13",
+    "pydantic>=2.7,<3",
+    "pydantic-settings>=2.4",
+    "cryptography>=42",
+    "jinja2>=3.1",
+    "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.6", "mypy>=1.10"]
+
+[project.scripts]
+sdlc-forge = "sdlc_forge.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/sdlc_forge"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["src"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]
+ignore = ["S603", "S101"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S", "B011"]
+"src/sdlc_forge/db/migrations/**" = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+packages = ["sdlc_forge"]
+mypy_path = "src"
+strict = true
+warn_unused_ignores = false
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = "sdlc_forge.db.migrations.*"
+ignore_errors = true
