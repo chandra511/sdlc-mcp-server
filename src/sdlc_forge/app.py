@@ -96,6 +96,7 @@ def build_app(settings: Settings) -> App:
         backend,
         core,
         database,
+        frontend,
         planning,
         project,
         requirements,
@@ -110,6 +111,7 @@ def build_app(settings: Settings) -> App:
     security.register(app)
     backend.register(app)
     database.register(app)
+    frontend.register(app)
     resources.register(app)
     prompts.register(app)
 

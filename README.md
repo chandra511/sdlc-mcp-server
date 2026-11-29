@@ -4,9 +4,9 @@ An MCP server that runs the software delivery lifecycle (requirements, design, b
 database, testing, security, CI/CD, environments, deployment, release and handover) as tools an AI
 client can call. See [PLAN.md](PLAN.md) for the full design and roadmap.
 
-**Status: Phases 0-3 done.** The `core`, `project`, `requirements`, `planning`, `architecture`, `backend`
-and `database` toolsets work, plus threat modelling in `security` (95 tools). The other toolsets are listed
-as `planned` until their phase lands.
+**Status: Phases 0-4 done.** The `core`, `project`, `requirements`, `planning`, `architecture`, `backend`,
+`database` and `frontend` toolsets work, plus threat modelling in `security` (105 tools). The other toolsets
+are listed as `planned` until their phase lands.
 
 ## What Phase 0 provides (foundation)
 
@@ -113,6 +113,50 @@ and passes its own 44 tests with 94% coverage. Its live OpenAPI matches the desi
   generated. Add them in the services.
 - **Many-to-many links:** these are not exposed in the API schemas yet.
 - **Login lockout:** this is held in memory per process. Use Redis when running several replicas.
+
+## What Phase 4 provides (frontend)
+
+| Toolset | Tools |
+|---|---|
+| `frontend` | `frontend_scaffold`, `frontend_generate`, `frontend_add_page`, `frontend_install`, `frontend_build`, `frontend_lint`, `frontend_test`, `frontend_e2e`, `frontend_run`, `frontend_stop` |
+
+**Generated frontend** (`<project>/frontend/`):
+- **Stack:** React 18, Vite 5, TypeScript, React Router and TanStack Query. These versions are pinned to
+  well-established majors.
+- **API client:** generated from the OpenAPI contract, with one typed function per operation plus the
+  matching types. It sends JSON and bearer tokens, refreshes the token once on 401, and turns 422 responses
+  into per-field messages.
+- **Metadata-driven pages:** `src/entities.meta.json` is generated from the data model and the CRUD
+  endpoints. Generic pages render list, detail, create and edit screens from it:
+  - list pages are sortable and paginated
+  - forms validate input, and related records are picked from a dropdown
+  - fields that belong to the signed-in user are filled in automatically and never editable
+- **Auth:** sign-in and registration pages. Tokens are kept in sessionStorage. Pages and actions the user's
+  role can't use are hidden; the server enforces the same rules.
+- **Accessibility:** labelled fields, error messages linked to their inputs, a skip link, focus outlines,
+  and light and dark themes.
+- **Tests:**
+  - Vitest and Testing Library cover the client, forms, permissions, and every entity's list and create
+    pages.
+  - The Playwright e2e test starts the real backend (fresh SQLite database, migrated and seeded) and the dev
+    server. It signs up, browses every list, and creates every entity the default role may create.
+- **Production:** ESLint, plus a Dockerfile that builds with Node and serves with unprivileged nginx. nginx
+  adds a strict CSP and security headers, proxies `/api` to the backend, and falls back to index.html for
+  client-side routes.
+
+Regeneration follows the same safety rules as the backend:
+- Edited files are reported as conflicts.
+- `src/customRoutes.tsx` and pages added with `frontend_add_page` are never touched.
+
+**Verified:** on the Bakery sample, the generated frontend builds with no type errors, has 0 lint problems,
+and passes its 22 unit tests and the Playwright e2e test in Chromium against the real API. It was also
+checked by hand in a browser: registration, creating an order, and role-hidden actions. Run the whole chain
+with `SDLC_SLOW_TESTS=1 pytest -k frontend_works_end_to_end` (about 90 seconds).
+
+**Not yet:**
+- Detail pages show related records by id, not by name.
+- Many-to-many links can't be edited in the UI (they aren't in the API yet).
+- Only the default role is exercised end to end.
 
 ### Resources and prompts
 Resources: `sdlc://server/info`, `sdlc://standards`, `sdlc://standards/{topic}` (definition-of-done,

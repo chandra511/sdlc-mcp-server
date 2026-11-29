@@ -1,0 +1,116 @@
+// Renders the list and form page of every generated entity with a mocked API.
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+
+import { AuthProvider } from "../auth/AuthContext";
+import { ENTITIES } from "../entities";
+import type { Entity, EntityApi, FieldMeta, Row } from "../meta";
+import { EntityFormPage, EntityListPage } from "./EntityPages";
+
+function sample(field: FieldMeta, n: number): string | boolean {
+  switch (field.type) {
+    case "boolean": return true;
+    case "integer": case "bigint": case "reference": return String(n);
+    case "float": return "1.5";
+    case "decimal": return "12.50";
+    case "date": return "2026-01-15";
+    case "datetime": return "2026-01-15T09:30";
+    case "time": return "09:30";
+    case "email": return `user${n}@example.com`;
+    case "url": return `https://example.com/${n}`;
+    case "uuid": return "00000000-0000-4000-8000-000000000001";
+    case "json": return "{\"k\": 1}";
+    case "enum": return field.enumValues?.[0] ?? "";
+    case "password": return "Passw0rd-123";
+    default: return `${field.name} ${n}`.slice(0, field.maxLength ?? 255);
+  }
+}
+
+function row(entity: Entity, n: number): Row {
+  const r: Row = { id: n };
+  for (const f of entity.detailFields) r[f.name] = f.type === "boolean" ? true : sample(f, n);
+  return r;
+}
+
+function wrap(ui: ReactNode, path: string, route: string) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[path]}>
+        <AuthProvider>
+          <Routes>
+            <Route path={route} element={ui} />
+            <Route path="*" element={<p>navigated away</p>} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+const listable = ENTITIES.filter((e) => e.api.list);
+const creatable = ENTITIES.filter((e) => e.api.create);
+
+describe.each(listable.map((e) => [e.name, e] as const))("%s list page", (_name, entity) => {
+  it("shows rows from the API", async () => {
+    const list = vi.spyOn(entity.api as Required<EntityApi>, "list").mockResolvedValue({ items: [row(entity, 1), row(entity, 2)], total: 2, limit: 20, offset: 0 });
+    wrap(<EntityListPage entity={entity} />, entity.route, entity.route);
+    expect(await screen.findByRole("heading", { name: entity.plural })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByRole("row")).toHaveLength(3));
+    expect(list).toHaveBeenCalledWith({ limit: 20, offset: 0, sort: "-id" });
+    list.mockRestore();
+  });
+
+  it("shows an empty state", async () => {
+    const list = vi.spyOn(entity.api as Required<EntityApi>, "list").mockResolvedValue({ items: [], total: 0, limit: 20, offset: 0 });
+    wrap(<EntityListPage entity={entity} />, entity.route, entity.route);
+    expect(await screen.findByText(new RegExp(`No ${entity.plural} yet`, "i"))).toBeInTheDocument();
+    list.mockRestore();
+  });
+});
+
+describe.each(creatable.map((e) => [e.name, e] as const))("%s create form", (_name, entity) => {
+  const visible = entity.createFields.filter((f) => !f.reference?.currentUser);
+
+  it("flags missing required fields without calling the API", async () => {
+    const create = vi.spyOn(entity.api as Required<EntityApi>, "create").mockResolvedValue(row(entity, 1));
+    wrap(<EntityFormPage entity={entity} mode="create" />, `${entity.route}/new`, `${entity.route}/new`);
+    await userEvent.click(await screen.findByRole("button", { name: "Create" }));
+    const required = visible.filter((f) => f.required && f.type !== "boolean" && f.type !== "enum" && f.type !== "reference");
+    if (required.length > 0) {
+      expect(await screen.findAllByText("Required")).not.toHaveLength(0);
+      expect(create).not.toHaveBeenCalled();
+    }
+    create.mockRestore();
+  });
+
+  it("submits typed values", async () => {
+    const create = vi.spyOn(entity.api as Required<EntityApi>, "create").mockResolvedValue(row(entity, 7));
+    wrap(<EntityFormPage entity={entity} mode="create" />, `${entity.route}/new`, `${entity.route}/new`);
+    await screen.findByRole("button", { name: "Create" });
+    for (const f of visible) {
+      const input = screen.getByLabelText(new RegExp(`^${f.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+      const value = sample(f, 3);
+      if (f.type === "boolean") continue;
+      if (input.tagName === "SELECT") {
+        if (f.type === "reference") continue;
+        await userEvent.selectOptions(input, String(value));
+      } else {
+        await userEvent.clear(input);
+        await userEvent.type(input, String(value).replace(/[{[]/g, (c) => c + c));
+      }
+    }
+    const hasReferenceSelect = visible.some((f) => f.type === "reference");
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    if (!hasReferenceSelect) {
+      await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+      const payload = create.mock.calls[0][0];
+      for (const f of visible.filter((x) => x.required)) expect(payload).toHaveProperty(f.name);
+    }
+    create.mockRestore();
+  });
+});

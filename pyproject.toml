@@ -49,6 +49,7 @@ ignore = ["S603", "S101"]
 "src/sdlc_forge/db/migrations/**" = ["E501"]
 # Builds generated source code from long string templates.
 "src/sdlc_forge/services/codegen_python.py" = ["E501"]
+"src/sdlc_forge/services/codegen_ts.py" = ["E501"]
 
 [tool.mypy]
 python_version = "3.11"
