@@ -27,6 +27,8 @@ _PUBLIC_OK = re.compile(r"auth|login|logout|register|signup|sign-up|token|passwo
 _REF_RE = re.compile(r"^([A-Z][A-Za-z0-9]*)\.(read|list|create|update)$")
 _DEFAULT_STATUS = {"GET": 200, "POST": 201, "PUT": 200, "PATCH": 200, "DELETE": 204}
 API_DOC = "docs/api/openapi.yaml"
+# Operational endpoints that are not versioned.
+OPS_PATHS = {"/healthz", "/readyz", "/metrics"}
 
 
 def _norm_path(path: str) -> str:
@@ -417,7 +419,7 @@ def lint(s: Session, project: Project) -> dict[str, Any]:
             )
         if ep.method == "GET" and ep.response is None:
             issues.append(_issue("warning", "missing-response", route, "GET has no response schema"))
-        if not re.match(r"^/api/v\d+(/|$)", ep.path):
+        if not re.match(r"^/api/v\d+(/|$)", ep.path) and ep.path not in OPS_PATHS:
             issues.append(_issue("warning", "no-version-prefix", route, "path should start with /api/v<N>"))
         statics = [p for p in ep.path.split("/") if p and not _PARAM_RE.fullmatch(p)]
         if any(re.search(r"[A-Z_]", p) for p in statics):

@@ -509,13 +509,33 @@ def _prop(c: dict[str, Any]) -> dict[str, Any]:
     return p
 
 
+SECRET_FIELDS = {"password_hash", "hashed_password"}
+
+
+def is_secret(name: str) -> bool:
+    return name in SECRET_FIELDS
+
+
 def openapi_schemas(s: Session, project: Project) -> dict[str, Any]:
     ents = _entities(s, project)
     by_name = {e.name: e for e in ents}
     schemas: dict[str, Any] = {}
     for e in ents:
         cols = columns(e, by_name)
-        writable = [c for c in cols if not c.get("generated")]
+        # Password hashes are never exposed; clients send a plain `password` that the service hashes.
+        visible = [c for c in cols if not is_secret(c["name"])]
+        writable = [c for c in visible if not c.get("generated")]
+        if any(is_secret(c["name"]) for c in cols):
+            writable.append(
+                {
+                    "name": "password",
+                    "type": "string",
+                    "max_length": 128,
+                    "nullable": False,
+                    "description": "Plain-text password (min 8 characters); stored hashed",
+                }
+            )
+        cols = visible
         read_props = {c["name"]: _prop(c) for c in cols}
         schemas[f"{e.name}Read"] = {
             "type": "object",

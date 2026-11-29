@@ -270,6 +270,33 @@ class Runner:
     def which(self, name: str) -> str | None:
         return shutil.which(name)
 
+    @staticmethod
+    def venv_python(venv_dir: Path) -> Path:
+        return venv_dir / ("Scripts/python.exe" if IS_WINDOWS else "bin/python")
+
+    def _venv_executable(self, raw: str) -> str:
+        path = Path(raw)
+        if not path.is_absolute():
+            raise PolicyError(
+                "give the bare executable name, or the absolute path of a project venv's python"
+            )
+        resolved = path.resolve()
+        if resolved != self.workspace.root and not resolved.is_relative_to(self.workspace.root):
+            raise PolicyError("executables given by path must be inside the workspace")
+        parts = [p.lower() for p in path.parts]
+        if (
+            len(parts) < 3
+            or parts[-3] != ".venv"
+            or parts[-2] not in ("scripts", "bin")
+            or executable_key(path.name) != "python"
+        ):
+            raise PolicyError(
+                "only a project virtualenv interpreter (.venv/Scripts/python) may be given by path"
+            )
+        if not path.is_file():
+            raise CommandNotAllowedError(f"virtualenv interpreter not found: {path}")
+        return str(path)
+
     def check(self, argv: Sequence[str]) -> tuple[str, bool]:
         """Validate ``argv``. Returns (resolved executable, needs_confirmation)."""
         if not argv or not argv[0]:
@@ -283,10 +310,13 @@ class Runner:
                 f"command {key!r} is not on the allowlist (allowed: {', '.join(sorted(self.rules))})"
             )
         if os.path.dirname(argv[0]):
-            raise PolicyError("give the bare executable name; the server resolves it on PATH")
-        resolved = shutil.which(argv[0])
-        if resolved is None:
-            raise CommandNotAllowedError(f"{key!r} is allowed but not installed (not found on PATH)")
+            # Only a project's own virtualenv interpreter may be given by path.
+            resolved = self._venv_executable(argv[0])
+        else:
+            found = shutil.which(argv[0])
+            if found is None:
+                raise CommandNotAllowedError(f"{key!r} is allowed but not installed (not found on PATH)")
+            resolved = found
         args = list(argv[1:])
         lowered = [a.lower() for a in args]
         for flag in rule.deny_flags:

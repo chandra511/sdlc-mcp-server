@@ -11,6 +11,7 @@ from sdlc_forge import SERVER_NAME, __version__
 from sdlc_forge.config import Settings
 from sdlc_forge.core.audit import AuditLog
 from sdlc_forge.core.confirm import ConfirmationRequest, ConfirmationService
+from sdlc_forge.core.processes import ProcessManager
 from sdlc_forge.core.redact import Redactor
 from sdlc_forge.core.runner import Runner
 from sdlc_forge.core.toolsets import ToolsetManager
@@ -43,6 +44,7 @@ class App:
     runner: Runner
     server: MCPServer
     toolsets: ToolsetManager
+    procs: ProcessManager
 
     def confirm_gate(
         self,
@@ -84,11 +86,21 @@ def build_app(settings: Settings) -> App:
         middleware=[audit.middleware()],
     )
     toolsets = ToolsetManager(server)
-    app = App(settings, workspace, redactor, db, audit, confirm, runner, server, toolsets)
+    procs = ProcessManager(runner, settings.logs_dir)
+    app = App(settings, workspace, redactor, db, audit, confirm, runner, server, toolsets, procs)
 
     # Register modules. Each module adds its tools to toolsets; resources/prompts are always on.
     from sdlc_forge import prompts, resources
-    from sdlc_forge.tools import architecture, core, planning, project, requirements, security
+    from sdlc_forge.tools import (
+        architecture,
+        backend,
+        core,
+        database,
+        planning,
+        project,
+        requirements,
+        security,
+    )
 
     core.register(app)
     project.register(app)
@@ -96,6 +108,8 @@ def build_app(settings: Settings) -> App:
     planning.register(app)
     architecture.register(app)
     security.register(app)
+    backend.register(app)
+    database.register(app)
     resources.register(app)
     prompts.register(app)
 

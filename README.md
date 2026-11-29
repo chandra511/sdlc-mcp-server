@@ -4,9 +4,9 @@ An MCP server that runs the software delivery lifecycle (requirements, design, b
 database, testing, security, CI/CD, environments, deployment, release and handover) as tools an AI
 client can call. See [PLAN.md](PLAN.md) for the full design and roadmap.
 
-**Status: Phases 0-2 done.** The `core`, `project`, `requirements`, `planning` and `architecture`
-toolsets work, plus threat modelling in `security` (74 tools). The other toolsets are listed as `planned`
-until their phase lands.
+**Status: Phases 0-3 done.** The `core`, `project`, `requirements`, `planning`, `architecture`, `backend`
+and `database` toolsets work, plus threat modelling in `security` (95 tools). The other toolsets are listed
+as `planned` until their phase lands.
 
 ## What Phase 0 provides (foundation)
 
@@ -56,6 +56,63 @@ The **design -> implementation** gate checks: an accepted ADR; system components
 technology; a data model with no validation errors; an API design with no lint errors; a threat model with
 no open threat scoring 12 or more; design measures recorded for every MUST NFR; and a planned sprint for
 Scrum projects.
+
+## What Phase 3 provides (backend and database)
+
+The backend is **generated from the design records**: the data model and the API design. Routes therefore
+use the exact designed paths and operation ids, and `backend_openapi_check` proves the running app matches
+the contract.
+
+| Toolset | Tools |
+|---|---|
+| `backend` | `backend_scaffold`, `backend_generate`, `backend_add_resource`, `backend_add_auth`, `backend_install`, `backend_test`, `backend_run`, `backend_stop`, `backend_processes`, `backend_logs`, `backend_openapi_check` |
+| `database` | `db_migration_create` (Alembic autogenerate and safety review), `db_migration_review`, `db_migration_status`, `db_migrate`, `db_downgrade`, `db_seed`, `db_query` (read-only), `db_backup`, `db_backup_list`, `db_restore` |
+
+**Generated backend** (`<project>/backend/`):
+- **Stack:** FastAPI, SQLAlchemy 2.0 (sync sessions) and Alembic, with PostgreSQL or SQLite. Settings come
+  from env / `.env`.
+- **Request handling:** JSON logs with request ids, security headers, and error responses without stack
+  traces. Integrity errors return 409, validation errors 422, and missing records 404.
+- **Layers:** models, then schemas (`Create`, `Update`, `Read`, `List`), a generic repository, and services.
+  Per-entity services (`app/services/<entity>.py`) are created once and are yours to edit.
+- **API behaviour:**
+  - List endpoints are paginated and sortable, with a page-size cap.
+  - Foreign keys are checked before writes (422).
+  - Soft delete, uuid or integer ids, enums, decimals and many-to-many tables are supported.
+- **Auth (`backend_add_auth`):**
+  - Passwords are hashed with argon2id; tokens are JWT access and refresh tokens.
+  - Logins lock after repeated failures.
+  - Role checks run per endpoint.
+  - Password hashes are never returned; clients send `password`, which the service hashes.
+- **Custom endpoints:** anything outside the CRUD pattern becomes a 501 stub in `app/api/v1/custom.py`. Later
+  generations only append new stubs.
+- **Tests:** pytest with factories and CRUD/auth/role tests for every designed endpoint, plus a test that the
+  migrations build exactly the models' schema. They run on in-memory SQLite, or on `TEST_DATABASE_URL`.
+- **Also included:** seed data (`python -m app.seed`), a non-root multi-stage Dockerfile, and for PostgreSQL a
+  `deploy/compose.dev.yaml` database.
+
+**Safe regeneration:**
+- Generated files are tracked by hash in `.sdlc/generated.json`.
+- A file you edited is never overwritten. It is reported as a conflict, unless its `sdlc-forge` regions can
+  be refreshed or you pass `force`.
+
+**Migration safety:**
+- Every new migration is reviewed. Dropped tables or columns, NOT NULL columns without a default, type
+  changes, renames, raw SQL and missing downgrades are flagged.
+- `db_migrate` needs confirmation for protected environments and for destructive migrations.
+- SQLite databases are backed up before migrating, downgrading or restoring.
+
+**Verified:** a generated sample (4 entities, auth, roles, soft delete, uuid, many-to-many) installs, migrates
+and passes its own 44 tests with 94% coverage. Its live OpenAPI matches the design. Run that check with
+`SDLC_SLOW_TESTS=1 pytest -k end_to_end` (about 1 minute, needs PyPI).
+
+**Not yet:**
+- **PostgreSQL:** the generated code targets it, but it hasn't been run against a live server here because
+  Docker was not running. PostgreSQL backup and restore arrive in Phase 7.
+- **Ownership checks:** per-record ownership checks (the IDOR mitigations from the threat model) are not
+  generated. Add them in the services.
+- **Many-to-many links:** these are not exposed in the API schemas yet.
+- **Login lockout:** this is held in memory per process. Use Redis when running several replicas.
 
 ### Resources and prompts
 Resources: `sdlc://server/info`, `sdlc://standards`, `sdlc://standards/{topic}` (definition-of-done,

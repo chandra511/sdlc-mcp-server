@@ -29,5 +29,5 @@ _env.filters["cell"] = _md_cell
 _env.filters["mermaid"] = _mermaid_text
 
 
-def render(name: str, **context: Any) -> str:
-    return _env.get_template(name).render(**context)
+def render(template: str, /, **context: Any) -> str:
+    return _env.get_template(template).render(**context)
