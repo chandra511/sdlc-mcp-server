@@ -1,6 +1,7 @@
 """All ORM models. Import here so Alembic autogenerate sees them."""
 
 from sdlc_forge.db.models.audit import AuditEvent
+from sdlc_forge.db.models.build import Build
 from sdlc_forge.db.models.design import ApiEndpoint, ArchitectureDecision, Component, DataEntity, Threat
 from sdlc_forge.db.models.meta import ServerMeta
 from sdlc_forge.db.models.planning import Epic, Risk, Sprint, Task, UserStory
@@ -12,6 +13,7 @@ __all__ = [
     "ApiEndpoint",
     "ArchitectureDecision",
     "AuditEvent",
+    "Build",
     "Component",
     "DataEntity",
     "Defect",

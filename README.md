@@ -4,9 +4,9 @@ An MCP server that runs the software delivery lifecycle (requirements, design, b
 database, testing, security, CI/CD, environments, deployment, release and handover) as tools an AI
 client can call. See [PLAN.md](PLAN.md) for the full design and roadmap.
 
-**Status: Phases 0-5 done.** The `core`, `project`, `requirements`, `planning`, `architecture`, `backend`,
-`database`, `frontend`, `quality`, `testing` and `security` toolsets work (132 tools). The other toolsets are
-listed as `planned` until their phase lands.
+**Status: Phases 0-6 done.** Every toolset through `vcs`, `cicd` and `containers` works (156 tools). The
+remaining toolsets (environments, deploy, release, ops, docs, handover, governance) are listed as `planned`
+until their phase lands.
 
 ## What Phase 0 provides (foundation)
 
@@ -199,6 +199,60 @@ Accepting a risk or marking a false positive (`finding_triage`) needs a written 
 - **Frontend SAST:** the frontend has ESLint and a strict CSP, but no dedicated security plugin.
 - **Container scanning:** needs trivy installed.
 - **Load testing:** the load test runs from one machine. Use it against staging for realistic numbers.
+
+## What Phase 6 provides (version control, CI/CD, containers)
+
+| Toolset | Tools |
+|---|---|
+| `vcs` | `git_init`, `git_status` (shows which identity will author commits), `git_identity_set` (this repo only), `git_log`, `git_diff`, `branch_create` (`feature/TASK-012-title` from a task, story or bug), `commit`, `remote_add`, `git_push`, `pr_create`, `pr_status` (GitHub CLI), `codeowners_generate`, `branch_protection_recommendations` |
+| `containers` | `dockerfile_check`, `compose_generate`, `compose_validate`, `k8s_manifests_generate` (Helm chart), `image_build`, `image_push`, `build_list` |
+| `cicd` | `ci_generate` (GitHub Actions or GitLab CI), `ci_validate`, `ci_run_local`, `cd_strategy_set` |
+
+**Commits:**
+- Messages must follow Conventional Commits.
+- The task key from the branch is added as `Refs: TASK-…`.
+- Staged files are secret-scanned, and the commit is blocked (and unstaged) if a real secret is found.
+
+**Pushing:** `git_push`, `pr_create` and `image_push` publish work, so they need confirmation.
+
+**Pipeline** (`ci_generate`):
+- **Backend:** ruff, mypy, migrations applied to a PostgreSQL service, and pytest with an 80% coverage floor.
+- **Frontend:** lint, types, tests and build.
+- **E2E:** Playwright.
+- **Security:** gitleaks over the full history, pip-audit, bandit and npm audit.
+- **Images:** built, scanned with trivy (failing on high or critical findings), and pushed to GHCR from main.
+- **Deploys:** jobs for staging and for production. Production waits for the approval rules of the
+  `production` environment. The actual deploy step arrives with Phase 7's providers.
+
+**Local run:** `ci_run_local` runs the same stages on this machine through the SDLC Forge tools and records
+the result.
+
+**Compose** (`compose_generate`):
+- **Services:** PostgreSQL with a health check, a one-off `migrate` job that the backend waits for, the
+  backend, and the nginx frontend.
+- **Hardening:** every app container has a read-only filesystem, no new privileges, all capabilities dropped,
+  and a tmpfs for /tmp.
+- **Ports:** published on 127.0.0.1 by default.
+- **Env files:** per-environment env files are git-ignored, with `.env.example` templates.
+
+**Helm** (`k8s_manifests_generate`):
+- **Deployments:** non-root, with a read-only root filesystem, probes and resources.
+- **Migrations:** a pre-upgrade migration hook.
+- **Also:** HPA, PodDisruptionBudget, NetworkPolicy, a TLS Ingress, and secrets from an existing Secret.
+
+**Verified** on the Bakery sample:
+- **Commit rules:** Conventional Commits are enforced, and the secret block works with a real-looking AWS key.
+- **Compose:** `docker compose config` resolves both staging and prod.
+- **Pipelines:** both pipelines pass validation.
+- **Local run:** `ci_run_local` passes Dockerfiles, lint, types, all 67 tests and the security scans.
+
+**Not verified here:**
+- **Image builds** need Docker Desktop running (it wasn't). The `image_build` test runs automatically once
+  it is.
+- **actionlint** wasn't installed, so the built-in validator checked the workflow.
+- **Helm templates** aren't rendered because helm isn't installed.
+- **PostgreSQL:** the CI's backend tests against PostgreSQL first run in CI.
+- **GitHub CLI:** `pr_create` and `pr_status` need `gh`.
 
 ### Resources and prompts
 Resources: `sdlc://server/info`, `sdlc://standards`, `sdlc://standards/{topic}` (definition-of-done,

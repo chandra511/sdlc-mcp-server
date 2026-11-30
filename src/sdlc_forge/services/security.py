@@ -263,6 +263,23 @@ _NOT_SECRET = {
 }
 
 
+_URL_CREDS = re.compile(r"://([^:/\s@]+):([^@\s/]+)@")
+# Keys that name a secret object rather than hold a secret value (Kubernetes/Helm conventions).
+_SECRET_NAME_KEY = re.compile(r"(?i)(existing|tls)_?secret|secret_?(name|ref|keyref)|secrets?_?file")
+
+
+def _benign_url_creds(pat: re.Pattern[str], line: str) -> bool:
+    """URL credentials that are placeholders (${VAR}) or throwaway CI values (user == password, or very
+    short)."""
+    if "://" not in pat.pattern and "(?<=://)" not in pat.pattern:
+        return False
+    m = _URL_CREDS.search(line)
+    if not m:
+        return False
+    user, password = m.group(1), m.group(2)
+    return password.startswith(("$", "{", "%")) or password == user or len(password) <= 3
+
+
 async def _ignored_by_git(runner: Runner, root: Path, rel_paths: list[str]) -> set[str]:
     if not (root / ".git").exists() or not rel_paths or runner.which("git") is None:
         return set()
@@ -308,7 +325,7 @@ async def secret_scan(s: Session, workspace: Workspace, runner: Runner, project:
         for lineno, line in enumerate(text.splitlines(), 1):
             if _ALLOW.search(line) or len(line) > 2000:
                 continue
-            hits = [pat for pat in _PATTERNS if pat.search(line)]
+            hits = [pat for pat in _PATTERNS if pat.search(line) and not _benign_url_creds(pat, line)]
             kv = _KV.search(line)
             if kv and (
                 _PLACEHOLDER.search(kv.group(2))
@@ -317,7 +334,9 @@ async def secret_scan(s: Session, workspace: Workspace, runner: Runner, project:
                 or kv.group(2).startswith(("{", "[", 'f"'))
             ):
                 kv = None
-            if kv and kv.group(2).strip("'\"").lower() in _NOT_SECRET:
+            if kv and (
+                kv.group(2).strip("'\"").lower() in _NOT_SECRET or _SECRET_NAME_KEY.search(kv.group(1))
+            ):
                 kv = None
             # In code, a secret is a string literal; `token = response.access_token` is not.
             if kv and p.suffix in _CODE_SUFFIX and not kv.group(1).rstrip().endswith(("'", '"')):

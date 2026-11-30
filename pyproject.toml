@@ -50,6 +50,8 @@ ignore = ["S603", "S101"]
 # Builds generated source code from long string templates.
 "src/sdlc_forge/services/codegen_python.py" = ["E501"]
 "src/sdlc_forge/services/codegen_ts.py" = ["E501"]
+"src/sdlc_forge/services/containers.py" = ["E501"]  # embedded Helm/YAML templates
+"src/sdlc_forge/services/cicd.py" = ["E501"]  # embedded pipeline definitions
 
 [tool.mypy]
 python_version = "3.11"
