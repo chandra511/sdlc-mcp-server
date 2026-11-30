@@ -254,8 +254,33 @@ GATES: dict[tuple[str, str], list[Rule]] = {
             ev.migrations_reviewed,
         ),
     ],
-    ("staging", "release"): [_not_automated(7, "Staging health, smoke/perf, UAT and release-notes checks")],
-    ("release", "maintenance"): [_not_automated(8, "Production health, handover and monitoring checks")],
+    ("staging", "release"): [
+        Rule("staging-healthy", "The latest staging deployment is healthy", ev.staging_healthy),
+        Rule(
+            "smoke-after-deploy",
+            "A smoke test passed after the latest staging deployment",
+            ev.smoke_after_deploy,
+        ),
+        Rule(
+            "performance-target",
+            "The latest load test met the performance NFR (when there is one)",
+            ev.performance_target,
+        ),
+        Rule(
+            "uat-approved",
+            "The release for the current version is approved (UAT sign-off recorded)",
+            ev.uat_approved,
+        ),
+        Rule("release-documented", "The release has a changelog and release notes", ev.release_documented),
+    ],
+    ("release", "maintenance"): [
+        Rule(
+            "released-and-live",
+            "The current version is released and healthy in production",
+            ev.released_and_live,
+        ),
+        _not_automated(8, "Handover package, monitoring and backup checks"),
+    ],
 }
 
 

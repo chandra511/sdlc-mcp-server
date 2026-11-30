@@ -15,6 +15,7 @@ from sdlc_forge.core.processes import ProcessManager
 from sdlc_forge.core.redact import Redactor
 from sdlc_forge.core.runner import Runner
 from sdlc_forge.core.toolsets import ToolsetManager
+from sdlc_forge.core.vault import Vault
 from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.session import Database
 
@@ -45,6 +46,7 @@ class App:
     server: MCPServer
     toolsets: ToolsetManager
     procs: ProcessManager
+    vault: Vault
 
     def confirm_gate(
         self,
@@ -87,7 +89,8 @@ def build_app(settings: Settings) -> App:
     )
     toolsets = ToolsetManager(server)
     procs = ProcessManager(runner, settings.logs_dir)
-    app = App(settings, workspace, redactor, db, audit, confirm, runner, server, toolsets, procs)
+    vault = Vault(settings.state_dir, redactor)
+    app = App(settings, workspace, redactor, db, audit, confirm, runner, server, toolsets, procs, vault)
 
     # Register modules. Each module adds its tools to toolsets; resources/prompts are always on.
     from sdlc_forge import prompts, resources
@@ -98,6 +101,7 @@ def build_app(settings: Settings) -> App:
         database,
         delivery,
         frontend,
+        operations,
         planning,
         project,
         quality,
@@ -119,6 +123,7 @@ def build_app(settings: Settings) -> App:
     testing.register(app)
     security.register_scans(app)
     delivery.register(app)
+    operations.register(app)
     resources.register(app)
     prompts.register(app)
 

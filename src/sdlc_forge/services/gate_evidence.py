@@ -190,3 +190,103 @@ def migrations_reviewed(s: Session, p: Project) -> tuple[bool, Any]:
         "how_to_fix": "Apply destructive migrations with db_migrate (it asks for confirmation) or "
         "change them; confirmed ones count as reviewed.",
     }
+
+
+# ---- staging -> release ---------------------------------------------------------------------------------
+
+
+def _env_deployment(s: Session, p: Project, env_name: str) -> Any:
+    from sdlc_forge.db.models import Deployment, Environment
+
+    env = s.scalar(select(Environment).where(Environment.project_id == p.id, Environment.name == env_name))
+    if env is None:
+        return None, None
+    dep = s.scalar(
+        select(Deployment)
+        .where(Deployment.environment_id == env.id)
+        .order_by(Deployment.created_at.desc())
+        .limit(1)
+    )
+    return env, dep
+
+
+def staging_healthy(s: Session, p: Project) -> tuple[bool, Any]:
+    _, dep = _env_deployment(s, p, "staging")
+    if dep is None:
+        return False, {"detail": "nothing deployed to staging yet"}
+    return dep.status == "healthy", {
+        "version": dep.version,
+        "status": dep.status,
+        "at": dep.created_at.isoformat(),
+    }
+
+
+def smoke_after_deploy(s: Session, p: Project) -> tuple[bool, Any]:
+    _, dep = _env_deployment(s, p, "staging")
+    run = fnd.latest_test(s, p, "smoke")
+    if dep is None or run is None:
+        return False, {"detail": "needs a staging deployment followed by a smoke test"}
+    fresh = run.created_at >= dep.created_at
+    return run.ok and fresh, {
+        "smoke_ok": run.ok,
+        "after_latest_deploy": fresh,
+        "at": run.created_at.isoformat(),
+    }
+
+
+def performance_target(s: Session, p: Project) -> tuple[bool, Any]:
+    from sdlc_forge.db.models import Requirement
+
+    perf_nfrs = [
+        r.key
+        for r in s.scalars(
+            select(Requirement).where(
+                Requirement.project_id == p.id,
+                Requirement.type == "non_functional",
+                Requirement.nfr_category == "performance",
+                Requirement.status != "rejected",
+            )
+        )
+    ]
+    if not perf_nfrs:
+        return True, {"detail": "no performance requirement: not applicable"}
+    run = fnd.latest_test(s, p, "perf")
+    if run is None:
+        return False, {"requirements": perf_nfrs, "detail": "no load test yet (perf_test)"}
+    return run.ok, {"requirements": perf_nfrs, **(run.details.get("metrics") or {})}
+
+
+def _current_release(s: Session, p: Project) -> Any:
+    from sdlc_forge.db.models import Release
+
+    return s.scalar(select(Release).where(Release.project_id == p.id, Release.version == p.version))
+
+
+def uat_approved(s: Session, p: Project) -> tuple[bool, Any]:
+    r = _current_release(s, p)
+    if r is None:
+        return False, {"detail": f"no release record for {p.version} (release_create)"}
+    return r.approved_by is not None, {"version": r.version, "status": r.status, "approved_by": r.approved_by}
+
+
+def release_documented(s: Session, p: Project) -> tuple[bool, Any]:
+    r = _current_release(s, p)
+    if r is None:
+        return False, {"detail": f"no release record for {p.version}"}
+    return bool(r.changelog.strip()) and bool(r.notes_path), {
+        "changelog": bool(r.changelog.strip()),
+        "notes": r.notes_path,
+    }
+
+
+# ---- release -> maintenance (production part; handover and monitoring arrive in Phase 8) -----------------
+
+
+def released_and_live(s: Session, p: Project) -> tuple[bool, Any]:
+    r = _current_release(s, p)
+    _, dep = _env_deployment(s, p, "prod")
+    ok = r is not None and r.status == "released" and dep is not None and dep.status == "healthy"
+    return ok, {
+        "release": None if r is None else r.status,
+        "prod": None if dep is None else {"version": dep.version, "status": dep.status},
+    }

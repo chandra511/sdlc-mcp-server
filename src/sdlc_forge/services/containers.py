@@ -21,7 +21,7 @@ from sdlc_forge.services import findings as fnd
 from sdlc_forge.services.common import to_dict
 
 COMPONENTS = ("backend", "frontend")
-ENV_PORTS = {"dev": 8080, "staging": 8081, "prod": 80}
+ENV_PORTS = {"dev": 8080, "staging": 8081, "prod": 8082}  # local compose environments
 _IMAGE_RE = re.compile(r"^[a-z0-9][a-z0-9._/:-]{0,200}$")
 _REGISTRY_RE = re.compile(r"^[a-z0-9.-]+(:\d+)?(/[a-z0-9._-]+)*$")
 

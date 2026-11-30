@@ -61,12 +61,12 @@ async def test_toolsets_enable_disable(app: App) -> None:
         listing = _data(await client.call_tool("toolsets_list", {}))
         by = {t["name"]: t for t in listing}
         assert by["core"]["status"] == "available" and by["core"]["enabled"]
-        assert by["deploy"]["status"] == "planned"
+        assert by["docs"]["status"] == "planned"
 
-        res = _data(await client.call_tool("toolsets_disable", {"names": ["deploy"]}))
-        assert "deploy" in res["disabled_now"]
-        res = _data(await client.call_tool("toolsets_enable", {"names": ["deploy"]}))
-        assert res["enabled_now"] == ["deploy"]
+        res = _data(await client.call_tool("toolsets_disable", {"names": ["docs"]}))
+        assert "docs" in res["disabled_now"]
+        res = _data(await client.call_tool("toolsets_enable", {"names": ["docs"]}))
+        assert res["enabled_now"] == ["docs"]
 
         bad = await client.call_tool("toolsets_disable", {"names": ["core"]})
         assert bad.is_error and "cannot be disabled" in bad.content[0].text

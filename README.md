@@ -4,9 +4,8 @@ An MCP server that runs the software delivery lifecycle (requirements, design, b
 database, testing, security, CI/CD, environments, deployment, release and handover) as tools an AI
 client can call. See [PLAN.md](PLAN.md) for the full design and roadmap.
 
-**Status: Phases 0-6 done.** Every toolset through `vcs`, `cicd` and `containers` works (156 tools). The
-remaining toolsets (environments, deploy, release, ops, docs, handover, governance) are listed as `planned`
-until their phase lands.
+**Status: Phases 0-7 done** (186 tools). Still planned: `ops`, `docs`, `handover` and `governance`
+(Phase 8).
 
 ## What Phase 0 provides (foundation)
 
@@ -253,6 +252,68 @@ the result.
 - **Helm templates** aren't rendered because helm isn't installed.
 - **PostgreSQL:** the CI's backend tests against PostgreSQL first run in CI.
 - **GitHub CLI:** `pr_create` and `pr_status` need `gh`.
+
+## What Phase 7 provides (environments, deploy, release)
+
+| Toolset | Tools |
+|---|---|
+| `environments` | `env_create`, `env_list`, `config_set`, `config_diff`, `feature_flag_set`, `secret_set`, `secret_generate`, `secrets_bootstrap`, `secret_list`, `secret_rotate`, `secret_delete`, `env_up`, `env_down`, `env_health`, `env_logs`, `db_backup_env`, `db_restore_env` |
+| `deploy` | `deploy`, `promote`, `rollback`, `deploy_history` |
+| `release` | `version_bump`, `release_create`, `release_candidate`, `release_approve`, `release_notes`, `release_publish`, `release_yank`, `hotfix_start`, `release_list` |
+
+**Secrets:**
+- **Encryption:** secrets are encrypted at rest with Fernet. The key comes from `SDLC_MASTER_KEY`, or a key
+  file created in the server's state folder. Back that key up.
+- **Never returned:** no tool returns a secret's value, only a fingerprint.
+- **Generated unseen:** `secret_generate` and `secrets_bootstrap` create random values that nobody sees.
+- **Kept out of logs:** values given to `secret_set` are redacted from the audit log and from command output.
+- **Env files:** they're rendered only into git-ignored files.
+
+**Deploying** (Docker Compose provider):
+1. Reuse the recorded build for the version, or build it.
+2. Back up PostgreSQL with `pg_dump`.
+3. Start the stack; the migration job runs first.
+4. Wait for every container to be healthy, then run the smoke test through the public URL.
+
+If anything fails, it **rolls back automatically** to the last healthy version and verifies that version
+with a smoke test too. The database is never rolled back automatically: the result names the pre-deploy
+backup to restore if the schema changed.
+
+**Protecting production:**
+- Protected environments (prod) need confirmation and an approved release.
+- `promote` deploys exactly the image IDs that are healthy in the source environment.
+
+**Releases:**
+- **Versioning:** SemVer from Conventional Commits; a Keep a Changelog section built from commits and fixed
+  defects.
+- **Candidates:** `v<version>-rc.N` deployed to staging.
+- **Approval:** recorded only with the name of the person who signed off.
+- **Publish:**
+  - writes `release/<version>/`: client and internal notes, changelog, SBOMs, image IDs and `SHA256SUMS`
+  - promotes the tested images to prod
+  - tags `v<version>`
+
+**Gates now automated:**
+- **staging -> release:** staging healthy, a smoke test after the latest deploy, the performance target (when
+  there's a performance NFR), UAT sign-off, and release notes plus changelog.
+- **release -> maintenance:** checks that the release is live and healthy in prod. Handover and monitoring
+  come in Phase 8.
+
+**Verified on Docker:**
+- **Real deploys:** a staging deploy (Postgres, migrations, backend, nginx frontend, all healthy, smoke test
+  passing) and a release published to prod running the identical image that staging tested.
+- **Safety rules:** promoting before approval was refused. A deliberately broken version was rolled back
+  automatically. pg_dump backup and restore worked.
+- **Secrets:** stayed out of the audit log.
+- **Gates:** the staging -> release gate passed on that evidence.
+- **Repeatable:** run it with `SDLC_SLOW_TESTS=1 pytest -k deploy_release_and_rollback` (about 4 minutes,
+  Docker required).
+
+**Not yet:**
+- **Deploy strategies:** the compose provider recreates containers, with a few seconds of downtime. Blue-green
+  and canary need a load balancer (Kubernetes/Helm provider, Phase 9).
+- **Other providers:** `ssh-vm` and `k8s` deploys aren't implemented.
+- **DAST:** the OWASP ZAP scan isn't wired in yet.
 
 ### Resources and prompts
 Resources: `sdlc://server/info`, `sdlc://standards`, `sdlc://standards/{topic}` (definition-of-done,
