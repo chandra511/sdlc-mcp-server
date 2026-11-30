@@ -4,9 +4,9 @@ An MCP server that runs the software delivery lifecycle (requirements, design, b
 database, testing, security, CI/CD, environments, deployment, release and handover) as tools an AI
 client can call. See [PLAN.md](PLAN.md) for the full design and roadmap.
 
-**Status: Phases 0-4 done.** The `core`, `project`, `requirements`, `planning`, `architecture`, `backend`,
-`database` and `frontend` toolsets work, plus threat modelling in `security` (105 tools). The other toolsets
-are listed as `planned` until their phase lands.
+**Status: Phases 0-5 done.** The `core`, `project`, `requirements`, `planning`, `architecture`, `backend`,
+`database`, `frontend`, `quality`, `testing` and `security` toolsets work (132 tools). The other toolsets are
+listed as `planned` until their phase lands.
 
 ## What Phase 0 provides (foundation)
 
@@ -121,8 +121,8 @@ and passes its own 44 tests with 94% coverage. Its live OpenAPI matches the desi
 | `frontend` | `frontend_scaffold`, `frontend_generate`, `frontend_add_page`, `frontend_install`, `frontend_build`, `frontend_lint`, `frontend_test`, `frontend_e2e`, `frontend_run`, `frontend_stop` |
 
 **Generated frontend** (`<project>/frontend/`):
-- **Stack:** React 18, Vite 5, TypeScript, React Router and TanStack Query. These versions are pinned to
-  well-established majors.
+- **Stack:** React 18, React Router 7, Vite 8, TypeScript 5.6 and TanStack Query, tested with Vitest 5. A
+  fresh install has 0 known vulnerabilities (`npm audit`).
 - **API client:** generated from the OpenAPI contract, with one typed function per operation plus the
   matching types. It sends JSON and bearer tokens, refreshes the token once on 401, and turns 422 responses
   into per-field messages.
@@ -157,6 +157,48 @@ with `SDLC_SLOW_TESTS=1 pytest -k frontend_works_end_to_end` (about 90 seconds).
 - Detail pages show related records by id, not by name.
 - Many-to-many links can't be edited in the UI (they aren't in the API yet).
 - Only the default role is exercised end to end.
+
+## What Phase 5 provides (quality, testing, security)
+
+Every check is recorded as evidence: test runs, scan runs, normalised findings and defects. The two testing
+gates read that evidence instead of taking anyone's word for it. Re-running a scan updates its findings by
+fingerprint: new problems are added and ones that are gone are marked fixed.
+
+| Toolset | Tools |
+|---|---|
+| `quality` | `quality_lint` (ruff, ESLint), `quality_format`, `quality_typecheck` (mypy, tsc), `quality_complexity`, `code_review` (git diff + open findings + checklist), `precommit_install`, `standards_get`, `findings_list`, `finding_triage` |
+| `testing` | `test_run` (pytest with coverage, Vitest, Playwright), `test_report` (trend, pass rate, flaky candidates), `smoke_test`, `perf_test` (built-in async load test: rps, p50/p95/p99, error rate), `defect_create/update/list`, `defect_from_test_failure`, `test_plan_generate`, `test_cases_from_story`, `uat_checklist` |
+| `security` | `sast_scan` (bandit), `dependency_audit` (pip-audit, npm audit), `secret_scan` (built in; matched values are never returned), `sbom_generate` (CycloneDX 1.5), `security_headers_check`, `container_scan` (trivy when installed), plus the Phase 2 threat-model tools |
+
+**Gates now automated:**
+- **implementation -> testing:**
+  - every MUST story and every story in an active sprint is done
+  - lint and type checks clean on backend and frontend
+  - unit tests green
+  - backend coverage at or above `policy.coverage_min` (default 80%)
+  - no open S1/S2 defects
+- **testing -> staging:**
+  - API and end-to-end tests green
+  - dependency audit with no open vulnerability at or above `policy.block_on_severity`
+  - SAST with no open high or critical issue
+  - secret scan clean outside test code
+  - no destructive migration the user hasn't confirmed (confirming one in `db_migrate` records it)
+
+Accepting a risk or marking a false positive (`finding_triage`) needs a written reason and is the user's call.
+
+**Verified:**
+- **Bakery sample:** generated code is lint- and type-clean on both sides. Tests pass: backend 44/44 with
+  94% coverage, frontend 22/22, and e2e. The smoke test passes. The load test ran 909 requests at p95 124 ms
+  with no errors. SAST, dependency audit (0 vulnerabilities) and the secret scan are clean. Both gates pass
+  without overrides.
+- **From a clean project:** the same pipeline runs from scratch with
+  `SDLC_SLOW_TESTS=1 pytest -k quality_pipeline_end_to_end` (about 2 minutes).
+
+**Not yet:**
+- **DAST:** an OWASP ZAP scan needs Docker (Phase 7).
+- **Frontend SAST:** the frontend has ESLint and a strict CSP, but no dedicated security plugin.
+- **Container scanning:** needs trivy installed.
+- **Load testing:** the load test runs from one machine. Use it against staging for realistic numbers.
 
 ### Resources and prompts
 Resources: `sdlc://server/info`, `sdlc://standards`, `sdlc://standards/{topic}` (definition-of-done,

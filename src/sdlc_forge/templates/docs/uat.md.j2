@@ -1,0 +1,31 @@
+# User acceptance test: {{ project.name }} {{ version }}
+
+*Prepared {{ generated_at }} by SDLC Forge. Test on the **staging** environment.*
+
+For each scenario, follow the steps and tick **Pass** or **Fail**. Describe anything unexpected in Notes; the
+team logs it as a defect.
+
+{% for st in stories %}
+## {{ st.key }}: {{ st.title }}
+{% if st.as_a %}*As a {{ st.as_a }}, I want {{ st.i_want }}, so that {{ st.so_that }}.*{% endif %}
+
+
+| # | Scenario | Pass | Fail | Notes |
+|---|---|---|---|---|
+{% for c in st.acceptance_criteria %}
+| {{ loop.index }} | {{ c|cell }} | ☐ | ☐ | |
+{% else %}
+| 1 | _No acceptance criteria recorded_ | ☐ | ☐ | |
+{% endfor %}
+
+{% else %}
+_No completed stories to test yet._
+{% endfor %}
+
+## Sign-off
+By signing, the client confirms the release meets the agreed acceptance criteria, apart from the defects listed.
+
+| Role | Name | Decision (accept / accept with defects / reject) | Signature | Date |
+|---|---|---|---|---|
+| Client / Product owner | | | | |
+| QA lead | | | | |

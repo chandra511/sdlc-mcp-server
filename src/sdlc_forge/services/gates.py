@@ -25,6 +25,7 @@ from sdlc_forge.db.models import (
     Stakeholder,
     Threat,
 )
+from sdlc_forge.services import gate_evidence as ev
 from sdlc_forge.services import requirements as req_service
 from sdlc_forge.services.common import PHASES, REQUIRED_NFR_CATEGORIES
 
@@ -224,9 +225,35 @@ GATES: dict[tuple[str, str], list[Rule]] = {
         Rule("sprint-planned", "A sprint is planned (Scrum projects)", _sprint_planned),
     ],
     ("implementation", "testing"): [
-        _not_automated(5, "Story completion, lint/typecheck and coverage checks")
+        Rule("stories-done", "Every MUST story and every story in an active sprint is done", ev.stories_done),
+        Rule("lint-clean", "The latest lint run has no errors (backend and frontend)", ev.lint_clean),
+        Rule(
+            "typecheck-clean",
+            "The latest type-check has no errors (backend and frontend)",
+            ev.typecheck_clean,
+        ),
+        Rule("unit-tests-green", "The latest backend and frontend unit tests passed", ev.unit_tests_green),
+        Rule("coverage", "Backend line coverage meets the policy minimum", ev.coverage),
+        Rule("no-blocking-defects", "No open S1/S2 defects", ev.no_blocking_defects),
     ],
-    ("testing", "staging"): [_not_automated(5, "Integration/e2e results and security scan checks")],
+    ("testing", "staging"): [
+        Rule("api-tests-green", "The latest backend API/integration tests passed", ev.api_tests_green),
+        Rule("e2e-green", "The latest end-to-end test passed (when there is a frontend)", ev.e2e_green),
+        Rule(
+            "dependency-audit",
+            "Dependencies audited, with no open vulnerability at or above the policy threshold",
+            ev.dependencies_clean,
+        ),
+        Rule("sast-clean", "Static analysis ran, with no open high or critical issue", ev.sast_clean),
+        Rule(
+            "secret-scan-clean", "Secret scan ran, with no open finding outside test code", ev.secrets_clean
+        ),
+        Rule(
+            "migrations-reviewed",
+            "No destructive migration the user has not confirmed",
+            ev.migrations_reviewed,
+        ),
+    ],
     ("staging", "release"): [_not_automated(7, "Staging health, smoke/perf, UAT and release-notes checks")],
     ("release", "maintenance"): [_not_automated(8, "Production health, handover and monitoring checks")],
 }

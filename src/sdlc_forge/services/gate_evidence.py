@@ -1,0 +1,192 @@
+"""Gate rules backed by recorded evidence (test runs, scans, defects, migrations):
+implementation -> testing and testing -> staging."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from sdlc_forge.db.models import Defect, Project, Sprint, UserStory
+from sdlc_forge.services import findings as fnd
+
+# Set by the app at start-up (policy values and the workspace root).
+POLICY: dict[str, Any] = {"coverage_min": 80, "block_on_severity": "high", "workspace_root": None}
+
+
+def configure(**values: Any) -> None:
+    POLICY.update(values)
+
+
+def _surfaces(p: Project) -> list[str]:
+    stack = p.stack or {}
+    return [t for t in ("backend", "frontend") if (stack.get(t) or {}).get("scaffolded")]
+
+
+def _run_ev(run: Any) -> dict[str, Any]:
+    return {
+        "ok": run.ok,
+        "passed": run.passed,
+        "failed": run.failed + run.errors,
+        "total": run.total,
+        "coverage": run.coverage,
+        "at": run.created_at.isoformat(),
+    }
+
+
+# ---- implementation -> testing ------------------------------------------------------------------
+
+
+def stories_done(s: Session, p: Project) -> tuple[bool, Any]:
+    active = {
+        sp.id for sp in s.scalars(select(Sprint).where(Sprint.project_id == p.id, Sprint.status == "active"))
+    }
+    unfinished = sorted(
+        st.key
+        for st in s.scalars(select(UserStory).where(UserStory.project_id == p.id))
+        if st.status != "done" and (st.priority == "must" or st.sprint_id in active)
+    )
+    return not unfinished, {"unfinished": unfinished}
+
+
+def _scans_ok(s: Session, p: Project, category: str) -> tuple[bool, Any]:
+    surfaces = _surfaces(p)
+    if not surfaces:
+        return False, {"detail": "no backend or frontend yet"}
+    ok = True
+    evidence: dict[str, Any] = {}
+    for t in surfaces:
+        run = fnd.latest_scan(s, p, category, t)
+        if run is None:
+            ok, evidence[t] = False, "never run"
+        else:
+            ok = ok and run.ok
+            evidence[t] = {"ok": run.ok, "at": run.created_at.isoformat(), **run.summary}
+    return ok, evidence
+
+
+def lint_clean(s: Session, p: Project) -> tuple[bool, Any]:
+    return _scans_ok(s, p, "lint")
+
+
+def typecheck_clean(s: Session, p: Project) -> tuple[bool, Any]:
+    return _scans_ok(s, p, "typecheck")
+
+
+def unit_tests_green(s: Session, p: Project) -> tuple[bool, Any]:
+    surfaces = _surfaces(p)
+    if not surfaces:
+        return False, {"detail": "no backend or frontend yet"}
+    ok = True
+    evidence: dict[str, Any] = {}
+    for kind in surfaces:
+        run = fnd.latest_test(s, p, kind)
+        if run is None:
+            ok, evidence[kind] = False, "never run"
+        else:
+            ok = ok and run.ok
+            evidence[kind] = _run_ev(run)
+    return ok, evidence
+
+
+def coverage(s: Session, p: Project) -> tuple[bool, Any]:
+    minimum = POLICY["coverage_min"]
+    run = fnd.latest_test(s, p, "backend")
+    if run is None or run.coverage is None:
+        return False, {"detail": "no backend test run with coverage yet", "minimum": minimum}
+    return run.coverage >= minimum, {"coverage": run.coverage, "minimum": minimum}
+
+
+def no_blocking_defects(s: Session, p: Project) -> tuple[bool, Any]:
+    rows = s.scalars(
+        select(Defect).where(
+            Defect.project_id == p.id,
+            Defect.severity.in_(["S1", "S2"]),
+            Defect.status.in_(["open", "in_progress", "fixed"]),
+        )
+    ).all()
+    return not rows, {"open_s1_s2": [f"{d.key} {d.severity} {d.title}" for d in rows]}
+
+
+# ---- testing -> staging ---------------------------------------------------------------------------
+
+
+def api_tests_green(s: Session, p: Project) -> tuple[bool, Any]:
+    if "backend" not in _surfaces(p):
+        return False, {"detail": "no backend yet"}
+    run = fnd.latest_test(s, p, "backend")
+    return (False, "never run") if run is None else (run.ok, _run_ev(run))
+
+
+def e2e_green(s: Session, p: Project) -> tuple[bool, Any]:
+    if "frontend" not in _surfaces(p):
+        return True, {"detail": "no frontend: not applicable"}
+    run = fnd.latest_test(s, p, "e2e")
+    return (False, "never run") if run is None else (run.ok, _run_ev(run))
+
+
+def dependencies_clean(s: Session, p: Project) -> tuple[bool, Any]:
+    threshold = POLICY["block_on_severity"]
+    ok = True
+    evidence: dict[str, Any] = {}
+    for t in _surfaces(p):
+        run = fnd.latest_scan(s, p, "dependencies", t)
+        if run is None:
+            ok, evidence[t] = False, "never run"
+        else:
+            evidence[t] = {"at": run.created_at.isoformat(), **run.summary}
+    blocking = fnd.open_findings(s, p, "dependencies", threshold)
+    evidence["threshold"] = threshold
+    evidence["open_blocking"] = [
+        f"{f.severity} {f.package}@{f.version} {f.advisory or ''}".strip() for f in blocking[:20]
+    ]
+    return ok and bool(_surfaces(p)) and not blocking, evidence
+
+
+def _security_clean(s: Session, p: Project, category: str, threshold: str) -> tuple[bool, Any]:
+    run = fnd.latest_scan(s, p, category)
+    if run is None:
+        return False, {"detail": "never run"}
+    blocking = fnd.open_findings(s, p, category, threshold)
+    return not blocking, {
+        "last_run": run.created_at.isoformat(),
+        "threshold": threshold,
+        "open_blocking": [
+            f"{f.severity} {f.file or ''}:{f.line or ''} {f.title[:120]}" for f in blocking[:20]
+        ],
+    }
+
+
+def sast_clean(s: Session, p: Project) -> tuple[bool, Any]:
+    return _security_clean(s, p, "sast", "high")
+
+
+def secrets_clean(s: Session, p: Project) -> tuple[bool, Any]:
+    return _security_clean(s, p, "secrets", "medium")
+
+
+def migrations_reviewed(s: Session, p: Project) -> tuple[bool, Any]:
+    from sdlc_forge.services import migration_review
+
+    root = POLICY.get("workspace_root")
+    if "backend" not in _surfaces(p) or root is None:
+        return True, {"detail": "no backend: not applicable"}
+    versions = Path(root) / p.slug / "backend" / "migrations" / "versions"
+    if not versions.is_dir() or not any(versions.glob("*.py")):
+        return True, {"detail": "no migrations yet"}
+    acknowledged = set(((p.stack or {}).get("backend") or {}).get("acknowledged_migrations") or [])
+    risky = []
+    for f in sorted(versions.glob("*.py")):
+        r = migration_review.review_file(f)
+        if r["destructive"] and r["revision"] not in acknowledged:
+            risky.append(
+                f"{f.name}: " + "; ".join(x["message"] for x in r["findings"] if x["severity"] == "error")
+            )
+    return not risky, {
+        "unconfirmed_destructive": risky,
+        "acknowledged": sorted(acknowledged),
+        "how_to_fix": "Apply destructive migrations with db_migrate (it asks for confirmation) or "
+        "change them; confirmed ones count as reviewed.",
+    }

@@ -427,7 +427,9 @@ def build_schema(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
             ("Literal", "literal"),
             ("EmailStr", "emailstr"),
         ):
-            if token in ann:
+            if re.search(rf"(?<![\w.]){re.escape(token)}(?![\w])", ann) or (
+                token == "uuid." and "uuid." in ann  # noqa: S105 - a type name, not a secret
+            ):
                 needs.add(mod)
         nullable = c.get("nullable") or optional
         if nullable:
@@ -585,7 +587,8 @@ def build_router(routes: EntityRoutes) -> str:
     ent = routes.entity
     n = ent.name
     id_t = id_py(ent.id_type)
-    uses_auth = any(ep.auth_required or ep.roles for _, ep in routes.all())
+    uses_auth = any(ep.auth_required and not ep.roles for _, ep in routes.all())
+    needs_depends = any(ep.auth_required or ep.roles for _, ep in routes.all())
     uses_roles = any(ep.roles for _, ep in routes.all())
     lines: list[str] = []
     schemas = set()
@@ -637,7 +640,7 @@ def build_router(routes: EntityRoutes) -> str:
         + (["require_roles"] if uses_roles else [])
     )
     fastapi_imports = (
-        ["APIRouter"] + (["Depends"] if uses_auth else []) + (["Response"] if routes.delete else [])
+        ["APIRouter"] + (["Depends"] if needs_depends else []) + (["Response"] if routes.delete else [])
     )
     head = [
         HEADER,
@@ -710,7 +713,7 @@ def custom_imports_region(schema_imports: set[str]) -> str:
     lines = ["# sdlc-forge:begin imports"]
     for mod in sorted(by_module):
         lines.append(f"from app.schemas.{mod} import {', '.join(sorted(by_module[mod]))}  # noqa: F401")
-    lines.append("# sdlc-forge:end imports")
+    lines += ["", "# sdlc-forge:end imports"]
     return "\n".join(lines) + "\n"
 
 
@@ -723,7 +726,7 @@ def custom_header(schema_imports: set[str]) -> str:
         "import uuid  # noqa: F401\n"
         "from typing import Any\n\n"
         "from fastapi import APIRouter, Depends, HTTPException  # noqa: F401\n\n"
-        "from app.api.deps import DbSession, get_current_user, require_roles  # noqa: F401\n\n"
+        "from app.api.deps import DbSession, get_current_user, require_roles  # noqa: F401\n"
         + custom_imports_region(schema_imports)
         + '\nrouter = APIRouter(tags=["Custom"])\n'
     )
@@ -819,10 +822,16 @@ def build_factories(entities: list[DataEntity], by_name: dict[str, DataEntity]) 
         "from sqlalchemy.orm import Session",
         "",
     ]
-    lines += [f"from app.models.{module_name(e)} import {e.name}" for e in entities]
+    first_party = [f"from app.models.{module_name(e)} import {e.name}" for e in entities]
     if any(any(datamodel.is_secret(f["name"]) for f in e.fields) for e in entities):
-        lines.append("from app.core.passwords import hash_password")
-    lines += ["", "_seq = itertools.count(1)", 'TEST_PASSWORD = "Test-Password-123"', ""]
+        first_party.append("from app.core.passwords import hash_password")
+    lines += sorted(first_party)
+    lines += [
+        "",
+        "_seq = itertools.count(1)",
+        'TEST_PASSWORD = "Test-Password-123"  # noqa: S105 - test data',
+        "",
+    ]
     for e in entities:
         fn = datamodel.snake(e.name)
         cols = [c for c in datamodel.columns(e, by_name) if not c.get("generated")]
@@ -1093,27 +1102,29 @@ def build_seed(entities: list[DataEntity], by_name: dict[str, DataEntity]) -> st
         "from sqlalchemy.orm import Session",
         "",
         "import app.models  # noqa: F401",
-        "from app.core.config import get_settings",
-        "from app.db.session import SessionLocal",
     ]
-    lines += [f"from app.models.{module_name(e)} import {e.name}" for e in order]
     has_pw = any(any(datamodel.is_secret(f["name"]) for f in e.fields) for e in entities)
+    first_party = ["from app.core.config import get_settings", "from app.db.session import SessionLocal"]
+    first_party += [f"from app.models.{module_name(e)} import {e.name}" for e in order]
     if has_pw:
-        lines.append("from app.core.passwords import hash_password")
+        first_party.append("from app.core.passwords import hash_password")
+    lines += sorted(first_party)
     lines += [
         "",
-        'SEED_PASSWORD = "ChangeMe-Seed-123"',
+        'SEED_PASSWORD = "ChangeMe-Seed-123"  # noqa: S105  # nosec B105 - development seed data only',
         "",
         "",
         "def seed(db: Session, count: int) -> dict[str, int]:",
         "    created: dict[str, int] = {}",
         "    pools: dict[str, list[Any]] = {}",
+        "    data: dict[str, Any]",
+        "    obj: Any",
     ]
     for e in order:
         fn = datamodel.snake(e.name)
         lines.append(f"    pools[{e.name!r}] = []")
         lines.append("    for n in range(1, count + 1):")
-        lines.append("        data: dict[str, Any] = {}")
+        lines.append("        data = {}")
         for c in datamodel.columns(e, by_name):
             if c.get("generated"):
                 continue

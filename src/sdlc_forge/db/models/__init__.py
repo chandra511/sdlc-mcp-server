@@ -5,6 +5,7 @@ from sdlc_forge.db.models.design import ApiEndpoint, ArchitectureDecision, Compo
 from sdlc_forge.db.models.meta import ServerMeta
 from sdlc_forge.db.models.planning import Epic, Risk, Sprint, Task, UserStory
 from sdlc_forge.db.models.project import Environment, GateEvaluation, KeyCounter, Project, Stakeholder
+from sdlc_forge.db.models.quality import Defect, Finding, ScanRun, TestRun
 from sdlc_forge.db.models.requirements import Requirement, story_requirements
 
 __all__ = [
@@ -13,17 +14,21 @@ __all__ = [
     "AuditEvent",
     "Component",
     "DataEntity",
+    "Defect",
     "Environment",
     "Epic",
+    "Finding",
     "GateEvaluation",
     "KeyCounter",
     "Project",
     "Requirement",
     "Risk",
+    "ScanRun",
     "ServerMeta",
     "Sprint",
     "Stakeholder",
     "Task",
+    "TestRun",
     "Threat",
     "UserStory",
     "story_requirements",

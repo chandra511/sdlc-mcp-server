@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from sdlc_forge.core.errors import SDLCError
+from sdlc_forge.services import backend as be
 from sdlc_forge.services import dbtools
 from sdlc_forge.services.common import get_project
 
@@ -72,9 +73,16 @@ def register(app: App) -> None:
                 )
                 if gate is not None:
                     return gate
-            return await dbtools.migrate(
+            result = await dbtools.migrate(
                 s, app.workspace, app.runner, p, env_name=env, target=target, confirmed=True
             )
+            if result.get("ok") and destructive:
+                # The user confirmed these destructive migrations: record it for the testing -> staging gate.
+                acknowledged = set(be.backend_state(p).get("acknowledged_migrations") or [])
+                acknowledged |= {r["revision"] for r in pending if r["destructive"] and r["revision"]}
+                be.set_backend_state(p, acknowledged_migrations=sorted(acknowledged))
+                result["acknowledged_destructive"] = destructive
+            return result
 
     @ts.tool("database", title="Roll back migrations", destructive=True)
     async def db_downgrade(

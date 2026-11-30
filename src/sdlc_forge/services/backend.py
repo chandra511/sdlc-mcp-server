@@ -648,6 +648,13 @@ async def install(workspace: Workspace, runner: Runner, project: Project, *, upg
         steps.append({"step": "create .venv", **_brief(res)})
         if not res.ok:
             return {"ok": False, "steps": steps}
+    # A new venv ships the pip/setuptools bundled with Python, which usually have known vulnerabilities.
+    res = await runner.run(
+        [str(py), "-m", "pip", "install", "--upgrade", "--disable-pip-version-check", "pip", "setuptools"],
+        cwd=bdir,
+        timeout=600,
+    )
+    steps.append({"step": "upgrade pip and setuptools", **_brief(res)})
     args = [str(py), "-m", "pip", "install", "--disable-pip-version-check", "-e", ".[dev]"]
     if upgrade:
         args.insert(4, "--upgrade")

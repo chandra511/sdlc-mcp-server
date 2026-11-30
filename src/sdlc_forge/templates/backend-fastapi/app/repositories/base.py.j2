@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, Generic, TypeVar
 
-from sqlalchemy import Select, func, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.errors import DomainValidationError
@@ -21,14 +21,16 @@ class Repository(Generic[ModelT]):
         self.model = model
         self.soft_delete = soft_delete
 
-    def _base(self) -> Select[tuple[ModelT]]:
+    def _base(self) -> Any:  # a Select over the model
         stmt = select(self.model)
         if self.soft_delete:
             stmt = stmt.where(self.model.deleted_at.is_(None))  # type: ignore[attr-defined]
         return stmt
 
     def get(self, obj_id: Any) -> ModelT | None:
-        return self.db.scalar(self._base().where(self.model.id == obj_id))  # type: ignore[attr-defined]
+        stmt = self._base().where(self.model.id == obj_id)  # type: ignore[attr-defined]
+        result: ModelT | None = self.db.scalar(stmt)
+        return result
 
     def list(self, *, limit: int, offset: int, sort: str | None = None) -> tuple[list[ModelT], int]:
         stmt = self._base()
@@ -37,7 +39,7 @@ class Repository(Generic[ModelT]):
         if sort:
             name = sort.lstrip("-")
             if name not in columns:
-                allowed = ", ".join(sorted(c for c in columns.keys() if c != "password_hash"))
+                allowed = ", ".join(sorted(c.key for c in columns if c.key != "password_hash"))
                 raise DomainValidationError(f"cannot sort by {name!r}; allowed: {allowed}")
             col = columns[name]
             stmt = stmt.order_by(col.desc() if sort.startswith("-") else col.asc())

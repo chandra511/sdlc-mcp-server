@@ -1,0 +1,61 @@
+# Test plan: {{ project.name }}
+
+*Generated {{ generated_at }} by SDLC Forge. Version {{ project.version }}, phase **{{ project.phase }}**.*
+
+## 1. Scope
+In scope: every functional requirement and accepted user story below, and the non-functional requirements
+with measurable targets. Out of scope: third-party services (mocked or tested through their sandbox).
+
+## 2. Test levels and tools
+| Level | What it proves | Tool | Where it runs |
+|---|---|---|---|
+{% if backend %}
+| Unit and API | Business rules, validation, auth and roles for every endpoint | pytest + FastAPI TestClient | local, CI |
+| Migrations | Migrations build exactly the models' schema and roll back | pytest + Alembic | local, CI |
+{% endif %}
+{% if frontend %}
+| Component | Pages, forms, permissions, API client | Vitest + Testing Library | local, CI |
+| End to end | Real user journeys through the UI against the real API | Playwright (Chromium) | CI, before staging |
+{% endif %}
+| Smoke | The deployed app is up and protected | smoke_test | after every deploy |
+| Performance | NFR latency/throughput targets | perf_test | staging |
+| Security | SAST, dependencies, secrets, headers | sast_scan, dependency_audit, secret_scan, security_headers_check | CI, staging |
+| Acceptance (UAT) | The client agrees the release meets the requirements | uat_checklist | staging |
+
+## 3. Entry and exit criteria
+**Enter testing** (gate implementation -> testing): stories in scope done; lint and type checks clean; unit
+tests green with at least **{{ coverage_min }}%** coverage; no open S1/S2 defects.
+
+**Exit testing** (gate testing -> staging): API and end-to-end tests green; no open high or critical findings
+from the dependency audit and SAST; secret scan clean; no destructive migration left unacknowledged.
+
+## 4. Requirements coverage
+| Requirement | Priority | How it is verified |
+|---|---|---|
+{% for r in functional %}
+| {{ r.key }} {{ r.title|cell }} | {{ r.priority }} | {{ r.acceptance_criteria|join("; ")|cell or "_add acceptance criteria_" }} |
+{% endfor %}
+{% for r in nfrs %}
+| {{ r.key }} {{ r.title|cell }} ({{ r.nfr_category }}) | {{ r.priority }} | {{ r.acceptance_criteria|join("; ")|cell or "_add a measurable check_" }} |
+{% endfor %}
+
+## 5. Stories and acceptance criteria
+{% for st in stories %}
+### {{ st.key }} {{ st.title }} ({{ st.status }})
+{% for c in st.acceptance_criteria %}
+- [ ] {{ c }}
+{% else %}
+- _No acceptance criteria yet._
+{% endfor %}
+
+{% else %}
+_No stories yet._
+{% endfor %}
+
+## 6. Defect management
+Defects are logged with defect_create and classified with the severity matrix (`sdlc://standards/severity-matrix`).
+S1 and S2 defects block promotion. Every fixed defect gets a regression test.
+
+## 7. Environments and data
+Tests use an in-memory SQLite database (or `TEST_DATABASE_URL`), factories for test data, and a fresh migrated
+and seeded database for end-to-end runs. Staging uses production-like configuration with non-production data.

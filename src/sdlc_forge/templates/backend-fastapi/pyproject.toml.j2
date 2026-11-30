@@ -25,7 +25,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-cov>=5", "httpx>=0.27", "ruff>=0.6", "mypy>=1.10"]
+dev = ["pytest>=8", "pytest-cov>=5", "httpx>=0.27", "ruff>=0.6", "mypy>=1.10", "bandit>=1.7", "pip-audit>=2.7"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
@@ -43,8 +43,21 @@ select = ["E", "F", "W", "I", "B", "UP", "S", "SIM"]
 ignore = ["B008"]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S105", "S106"]
-"migrations/**" = ["E501"]
+"tests/**" = ["S101", "S105", "S106", "E501"]
+"migrations/**" = ["E501", "W291", "I001"]
+# Generated from the design by SDLC Forge (long lines come from designed names and paths).
+"app/models/**" = ["E501"]
+"app/schemas/**" = ["E501"]
+"app/api/v1/**" = ["E501"]
+"app/seed.py" = ["E501"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true
+check_untyped_defs = true
+
+[tool.bandit]
+exclude_dirs = ["tests", ".venv", "migrations"]
 
 [tool.coverage.run]
 source = ["app"]

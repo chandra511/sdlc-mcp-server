@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
 
+from sdlc_forge.core.errors import SDLCError
 from sdlc_forge.services import threats
 from sdlc_forge.services.common import get_project
 
@@ -26,9 +27,9 @@ def register(app: App) -> None:
 
     @ts.tool("security", title="Generate the threat model")
     def threat_model_generate(project: str) -> dict[str, Any]:
-        """Run a STRIDE analysis over the design (components, relations, endpoints, data fields) and add
-        the threats found, with suggested mitigations in the description. Safe to re-run: threats already
-        found are skipped. Each new threat starts 'open'; review it with threat_update."""
+        """Run a STRIDE analysis over the design (components, relations, endpoints, data fields) and add the
+        threats found, with suggested mitigations in the description. Safe to re-run: threats already found
+        are skipped. Each new threat starts 'open'; review it with threat_update."""
         with app.db.session() as s:
             return threats.generate(s, get_project(s, project))
 
@@ -100,3 +101,69 @@ def register(app: App) -> None:
                 category=category,
                 min_score=min_score,
             )
+
+
+def register_scans(app: App) -> None:
+    """Phase 5 security scans."""
+    from sdlc_forge.services import security as sec
+
+    ts = app.toolsets
+    threshold = app.settings.policy.block_on_severity
+
+    @ts.tool("security", title="Static analysis (SAST)")
+    async def sast_scan(project: str) -> dict[str, Any]:
+        """Run bandit over the backend code; issues are stored as security findings. High or critical issues
+        block the testing -> staging gate."""
+        with app.db.session() as s:
+            return await sec.sast(s, app.workspace, app.runner, get_project(s, project))
+
+    @ts.tool("security", title="Audit dependencies")
+    async def dependency_audit(
+        project: str, target: Literal["all", "backend", "frontend"] = "all"
+    ) -> dict[str, Any]:
+        """Check installed Python packages (pip-audit) and npm packages (npm audit) against vulnerability
+        databases. Vulnerabilities at or above the policy threshold block the testing -> staging gate unless
+        triaged. Needs internet access."""
+        with app.db.session() as s:
+            return await sec.dependency_audit(
+                s, app.workspace, app.runner, get_project(s, project), target=target, threshold=threshold
+            )
+
+    @ts.tool("security", title="Scan for secrets")
+    async def secret_scan(project: str) -> dict[str, Any]:
+        """Scan the project files for private keys, tokens, hard-coded credentials and env files that git
+        would commit. Matched values are never returned. Findings outside test code block the testing ->
+        staging gate."""
+        with app.db.session() as s:
+            return await sec.secret_scan(s, app.workspace, app.runner, get_project(s, project))
+
+    @ts.tool("security", title="Generate SBOMs")
+    async def sbom_generate(project: str) -> dict[str, Any]:
+        """Write CycloneDX 1.5 software bills of materials to sbom/backend.cdx.json and sbom/frontend.cdx.json
+        from the installed packages (with package URLs, scopes and licences where known)."""
+        with app.db.session() as s:
+            return await sec.sbom(s, app.workspace, app.runner, get_project(s, project))
+
+    @ts.tool("security", title="Check HTTP security headers", read_only=True)
+    def security_headers_check(project: str, url: str, expect_html: bool = False) -> dict[str, Any]:
+        """Fetch a URL of the running app and check CSP, HSTS, nosniff, framing, referrer policy, TLS, version
+        banners and cookie flags. Only check systems you are allowed to test."""
+        with app.db.session() as s:
+            return sec.headers_check(s, get_project(s, project), url=url, expect_html=expect_html)
+
+    @ts.tool("security", title="Scan a container image")
+    async def container_scan(project: str, image: str) -> dict[str, Any]:
+        """Scan a built image for vulnerable OS and language packages with trivy (must be installed)."""
+        with app.db.session() as s:
+            return await sec.container_scan(
+                s, app.workspace, app.runner, get_project(s, project), image=image, threshold=threshold
+            )
+
+    @ts.tool("security", title="Dynamic scan (DAST)", read_only=True)
+    def dast_scan(project: str, url: str) -> dict[str, Any]:
+        """OWASP ZAP baseline scan of a running staging environment."""
+        _ = (project, url)
+        raise SDLCError(
+            "ZAP runs in a Docker container, which arrives with environments and deployment "
+            "(Phase 7). For now use security_headers_check and smoke_test against the running app."
+        )

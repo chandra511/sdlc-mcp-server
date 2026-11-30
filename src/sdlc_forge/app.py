@@ -99,8 +99,10 @@ def build_app(settings: Settings) -> App:
         frontend,
         planning,
         project,
+        quality,
         requirements,
         security,
+        testing,
     )
 
     core.register(app)
@@ -112,9 +114,19 @@ def build_app(settings: Settings) -> App:
     backend.register(app)
     database.register(app)
     frontend.register(app)
+    quality.register(app)
+    testing.register(app)
+    security.register_scans(app)
     resources.register(app)
     prompts.register(app)
 
+    from sdlc_forge.services import gate_evidence
+
+    gate_evidence.configure(
+        coverage_min=settings.policy.coverage_min,
+        block_on_severity=settings.policy.block_on_severity,
+        workspace_root=workspace.root,
+    )
     toolsets.enable(settings.toolsets)
     log.info(
         "SDLC Forge %s ready; workspace=%s toolsets=%s", __version__, workspace.root, sorted(toolsets.enabled)

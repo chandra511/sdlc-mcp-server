@@ -45,7 +45,9 @@ def register_error_handlers(app: FastAPI) -> None:
         log.info("integrity error: %s", exc.orig)
         return JSONResponse(
             status_code=409,
-            content={"detail": "The request conflicts with existing data (duplicate value or a record in use)."},
+            content={
+                "detail": "The request conflicts with existing data (duplicate value or a record in use).",
+            },
         )
 
     @app.exception_handler(Exception)
