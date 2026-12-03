@@ -37,8 +37,10 @@ DEFAULT_TOOLSETS = [
     "environments",
     "deploy",
     "release",
+    "ops",
     "docs",
     "handover",
+    "governance",
 ]
 
 

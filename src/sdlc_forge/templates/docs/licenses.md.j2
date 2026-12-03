@@ -1,0 +1,28 @@
+# Third-party licenses: {{ project.name }}
+
+Generated {{ generated_at }} by SDLC Forge from the installed backend packages and the frontend lock file
+(runtime dependencies only). This is an inventory, not legal advice.
+
+| Class | Packages |
+|---|---|
+{% for k, n in by_class | dictsort %}
+| {{ k }} | {{ n }} |
+{% endfor %}
+
+{% if flagged %}
+## Needs review
+
+| Side | Package | Version | License | Class |
+|---|---|---|---|---|
+{% for r in flagged %}
+| {{ r.side }} | {{ r.package }} | {{ r.version }} | {{ r.license | cell }} | {{ r.class }} |
+{% endfor %}
+{% endif %}
+
+## All packages
+
+| Side | Package | Version | License |
+|---|---|---|---|
+{% for r in rows %}
+| {{ r.side }} | {{ r.package }} | {{ r.version }} | {{ r.license | cell }} |
+{% endfor %}

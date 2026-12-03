@@ -101,6 +101,8 @@ def build_app(settings: Settings) -> App:
         database,
         delivery,
         frontend,
+        handover,
+        maintenance,
         operations,
         planning,
         project,
@@ -124,6 +126,8 @@ def build_app(settings: Settings) -> App:
     security.register_scans(app)
     delivery.register(app)
     operations.register(app)
+    maintenance.register(app)
+    handover.register(app)
     resources.register(app)
     prompts.register(app)
 

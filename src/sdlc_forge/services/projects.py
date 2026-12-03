@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -79,12 +80,35 @@ coverage/
 .env
 .env.*
 !.env.example
+# Database dumps, exports and build outputs (may contain data)
+.sdlc/backups/
+.sdlc/exports/
+.sdlc/docs/
+*.dump
+site/
+handover/*.zip
 # OS / editors
 .DS_Store
 Thumbs.db
 .idea/
 .vscode/
 """
+
+SENSITIVE_IGNORES = (".sdlc/backups/", ".sdlc/exports/", ".sdlc/docs/", "*.dump", "site/", "handover/*.zip")
+
+
+def ensure_ignored(root: Path) -> list[str]:
+    """Add the data-bearing paths to an existing project .gitignore (projects created before they were in the
+    template). Returns what was added."""
+    gi = root / ".gitignore"
+    text = gi.read_text(encoding="utf-8") if gi.is_file() else ""
+    have = {line.strip() for line in text.splitlines()}
+    add = [x for x in SENSITIVE_IGNORES if x not in have]
+    if add:
+        block = "# Database dumps, exports and build outputs (may contain data)\n" + "\n".join(add) + "\n"
+        sep = "" if not text or text.endswith("\n") else "\n"
+        gi.write_text(text + sep + block, encoding="utf-8")
+    return add
 
 
 def manifest(project: Project) -> dict[str, Any]:

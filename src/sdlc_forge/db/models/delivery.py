@@ -68,3 +68,22 @@ class Release(IdMixin, TimestampMixin, Base):
     gate_results: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     released_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     yank_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class Incident(IdMixin, TimestampMixin, Base):
+    __tablename__ = "incidents"
+    __table_args__ = (UniqueConstraint("project_id", "key", name="uq_incidents_project_key"),)
+
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    key: Mapped[str] = mapped_column(String(16), nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    severity: Mapped[str] = mapped_column(String(4), nullable=False)  # S1..S4
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="open")  # open|mitigated|resolved
+    environment: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    commander: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    timeline: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    impact: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    root_cause: Mapped[str | None] = mapped_column(Text, nullable=True)
+    actions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    postmortem_path: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

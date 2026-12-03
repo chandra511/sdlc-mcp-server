@@ -1,0 +1,91 @@
+# Handover: {{ project.name }} {{ version }}
+
+Prepared {{ generated_at }} by SDLC Forge. This package is what the client or the operations team needs to run,
+support and further develop {{ project.name }}. Secrets are **not** included: hand them over separately through
+a secure channel (see environment-checklist.md).
+
+## Release and acceptance
+
+{% if release %}
+- Release {{ release.version }}: status **{{ release.status }}**{% if release.git_tag %}, tag `{{ release.git_tag }}`{% endif %}{% if release.released_at %}, released {{ release.released_at }}{% endif %}.
+- UAT sign-off: {% if release.approved_by %}**{{ release.approved_by }}** on {{ release.approved_at }}{% if release.approval_notes %} ("{{ release.approval_notes }}"){% endif %}{% else %}**not recorded** (release_approve){% endif %}.
+{% else %}
+- No release record for {{ version }} yet (release_create).
+{% endif %}
+
+## Contents
+
+| Area | Files |
+|---|---|
+| Overview | HANDOVER.md (this file), docs/README.md |
+| Using it | docs/user_manual.md, docs/training/ |
+| Running it | docs/runbook.md, deploy/, environment-checklist.md |
+| Building on it | docs/onboarding.md, docs/CONTRIBUTING.md, docs/architecture/, docs/adr/, docs/api/ |
+| Assurance | release/ (notes, changelog, SBOMs, image ids), sbom/, docs/licenses.md, docs/SECURITY.md |
+| Open items | known-issues.md |
+
+Integrity: every file is listed with its SHA-256 in SHA256SUMS.
+
+## Test evidence (latest runs)
+
+| Suite | Result | Passed / total | Coverage | When |
+|---|---|---|---|---|
+{% for r in test_runs %}
+| {{ r.kind }} ({{ r.tool }}) | {{ "pass" if r.ok else "FAIL" }} | {{ r.passed }} / {{ r.total }} | {{ ("%.0f%%" % r.coverage) if r.coverage is not none else "-" }} | {{ r.created_at }} |
+{% else %}
+| - | no test runs recorded | | | |
+{% endfor %}
+
+## Security evidence (latest scans)
+
+| Scan | Target | Tool | Result | When |
+|---|---|---|---|---|
+{% for sc in scans %}
+| {{ sc.category }} | {{ sc.target or "-" }} | {{ sc.tool }} | {{ "clean" if sc.ok else "findings" }} | {{ sc.at }} |
+{% else %}
+| - | | | no scans recorded | |
+{% endfor %}
+
+## Operations
+
+{% for env, o in ops.observability.items() %}
+- Monitoring ({{ env }}): Grafana {{ o.grafana_url }}, Prometheus {{ o.prometheus_url }}
+{% else %}
+- Monitoring: not configured
+{% endfor %}
+{% for env, b in ops.backups.items() %}
+- Backups ({{ env }}): every {{ b.interval_hours }} h, kept {{ b.keep_days }} days
+{% else %}
+- Scheduled backups: not configured
+{% endfor %}
+{% if ops.dr_drills %}
+- Last disaster-recovery drill: {{ ops.dr_drills[-1].at }} ({{ "passed" if ops.dr_drills[-1].ok else "FAILED" }}, RTO {{ ops.dr_drills[-1].rto_seconds }} s, RPO {{ ops.dr_drills[-1].rpo_hours }} h)
+{% else %}
+- Disaster-recovery drill: not yet run
+{% endif %}
+{% for x in slos %}
+- SLO {{ x.name }}: {{ x.objective }}%{% if x.threshold_ms is defined %} under {{ x.threshold_ms }} ms{% endif %} over {{ x.window_days }} days
+{% endfor %}
+
+## Contacts
+
+| Name | Role | RACI | Contact |
+|---|---|---|---|
+{% for st in stakeholders %}
+| {{ st.name }} | {{ st.role | replace("_", " ") }} | {{ st.raci }} | {{ st.contact or "-" }} |
+{% endfor %}
+
+{% if missing %}
+## Not included (missing when the package was built)
+
+{% for m in missing %}
+- {{ m }}
+{% endfor %}
+{% endif %}
+
+## Sign-off
+
+| | Name | Date | Signature |
+|---|---|---|---|
+| Delivered by | | | |
+| Accepted by (client) | | | |

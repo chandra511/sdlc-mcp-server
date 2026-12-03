@@ -1,8 +1,7 @@
 """Phase gates: exit criteria a project must meet before moving to the next lifecycle phase.
 
-Each rule is a function that inspects the database and returns pass/fail plus evidence.
-Transitions whose checks belong to later phases of the roadmap report a single
-``not-yet-automated`` rule that fails, so advancing needs a recorded override reason.
+Each rule is a function that inspects the database (and the project's recorded evidence) and returns
+pass/fail plus evidence. A failing gate can still be passed with a recorded override reason.
 """
 
 from __future__ import annotations
@@ -173,16 +172,6 @@ def _sprint_planned(s: Session, p: Project) -> tuple[bool, Any]:
     return bool(sprints), {"open_sprints": list(sprints)}
 
 
-def _not_automated(phase_number: int, what: str) -> Rule:
-    def check(s: Session, p: Project) -> tuple[bool, Any]:
-        return False, {
-            "detail": f"{what} are automated in roadmap Phase {phase_number}. Until then, review them "
-            "by hand and advance with an override_reason."
-        }
-
-    return Rule("not-yet-automated", f"{what} (automated in Phase {phase_number})", check)
-
-
 GATES: dict[tuple[str, str], list[Rule]] = {
     ("inception", "requirements"): [
         Rule(
@@ -279,7 +268,17 @@ GATES: dict[tuple[str, str], list[Rule]] = {
             "The current version is released and healthy in production",
             ev.released_and_live,
         ),
-        _not_automated(8, "Handover package, monitoring and backup checks"),
+        Rule("no-open-major-incidents", "No open S1/S2 incidents", ev.no_open_major_incidents),
+        Rule(
+            "monitoring-configured", "Production monitoring and alerting are set up", ev.monitoring_configured
+        ),
+        Rule("backups-configured", "Scheduled production backups are set up", ev.backups_configured),
+        Rule("dr-drill-recent", "A disaster-recovery drill restored a backup recently", ev.dr_drill_recent),
+        Rule(
+            "handover-ready",
+            "The handover package for this version is complete and UAT signed off",
+            ev.handover_ready,
+        ),
     ],
 }
 

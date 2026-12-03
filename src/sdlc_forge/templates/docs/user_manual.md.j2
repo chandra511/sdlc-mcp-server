@@ -1,0 +1,55 @@
+# {{ project.name }} user manual
+
+{{ project.description or "" }}
+
+This manual explains how to use {{ project.name }} day to day. Version {{ project.version }}.
+
+## Signing in
+
+1. Open the application address your administrator gave you.
+2. Enter your e-mail address and password and choose **Sign in**.
+3. After several wrong passwords the account is locked for a short time; wait, or ask an administrator.
+4. Your session ends after a period of inactivity; sign in again when asked.
+
+{% if roles %}
+## Roles
+
+| Role | What it allows |
+|---|---|
+{% for r in roles %}
+| {{ r }} | TODO: describe |
+{% endfor %}
+{% endif %}
+
+## Working with your data
+
+{% for e in entities %}
+### {{ e.name }}
+
+{{ e.description or "" }}
+
+- **Find**: open *{{ e.name }}* in the menu. The list is paged; use sorting and filters at the top.
+- **Create**: choose **New**, fill in the fields and **Save**. Required fields are marked.
+- **Change**: open an item, edit, **Save**.
+- **Delete**: open an item and choose **Delete**, then confirm{% if e.soft_delete %} (items are archived; an administrator can restore them){% endif %}.
+
+| Field | Meaning | Required |
+|---|---|---|
+{% for f in e.fields if not f.get("secret") and f.get("name") != "password_hash" %}
+| {{ f.name | replace("_", " ") }} | {{ (f.get("description") or "") | cell }} | {{ "no" if f.get("nullable") else "yes" }} |
+{% endfor %}
+
+{% else %}
+TODO: describe the screens.
+{% endfor %}
+
+## Getting help
+
+{% for st in stakeholders if st.role in ("ops", "product_owner", "client") %}
+- {{ st.name }} ({{ st.role | replace("_", " ") }}){% if st.contact %}: {{ st.contact }}{% endif %}
+
+{% else %}
+- Contact your administrator.
+{% endfor %}
+
+When reporting a problem, include what you did, what you expected, what happened and the time.

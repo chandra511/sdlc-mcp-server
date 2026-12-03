@@ -1,0 +1,30 @@
+# Environment checklist: {{ project.name }} {{ version }}
+
+Use this list to recreate or take over an environment. Secret values are never written here; transfer them
+through a password manager or a secure vault, then rotate them.
+
+{% for e in envs %}
+## {{ e.name }}{% if e.protected %} (protected){% endif %}
+
+- URL: {{ e.url or "-" }}
+- Configuration keys: {{ e.config_keys | join(", ") or "none" }}
+{% if e.flags %}
+- Feature flags: {% for k, v in e.flags.items() %}{{ k }}={{ "on" if v else "off" }}{{ ", " if not loop.last }}{% endfor %}
+
+{% endif %}
+- Secrets to hand over:
+{% for n in e.secret_names %}
+  - [ ] {{ n }} (transferred, then rotated by the receiver)
+{% else %}
+  - none
+{% endfor %}
+
+{% endfor %}
+## Access to hand over
+
+- [ ] Source repository (admin rights to the client)
+- [ ] Container registry
+- [ ] CI/CD settings and secrets
+- [ ] Servers or cluster, DNS and TLS certificates
+- [ ] Monitoring (Grafana admin) and alert receivers
+- [ ] Backup storage

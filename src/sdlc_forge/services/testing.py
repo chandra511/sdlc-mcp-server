@@ -204,7 +204,7 @@ def smoke(
         )
     )
     for ep in sorted(eps, key=lambda e: e.path):
-        if "{" in ep.path or ep.path in ("/healthz", "/readyz"):
+        if "{" in ep.path or ep.path in ("/healthz", "/readyz", "/metrics"):
             continue
         if ep.auth_required or ep.roles:
             check(f"{ep.path} rejects anonymous", ep.path, (401, 403))

@@ -4,8 +4,9 @@ An MCP server that runs the software delivery lifecycle (requirements, design, b
 database, testing, security, CI/CD, environments, deployment, release and handover) as tools an AI
 client can call. See [PLAN.md](PLAN.md) for the full design and roadmap.
 
-**Status: Phases 0-7 done** (186 tools). Still planned: `ops`, `docs`, `handover` and `governance`
-(Phase 8).
+**Status: Phases 0-8 done** (213 tools across 21 toolsets): a project can go from inception to the
+maintenance phase with every gate checked against recorded evidence. Phase 9 (other deploy providers,
+DAST, more stacks) is next.
 
 ## What Phase 0 provides (foundation)
 
@@ -296,8 +297,8 @@ backup to restore if the schema changed.
 **Gates now automated:**
 - **staging -> release:** staging healthy, a smoke test after the latest deploy, the performance target (when
   there's a performance NFR), UAT sign-off, and release notes plus changelog.
-- **release -> maintenance:** checks that the release is live and healthy in prod. Handover and monitoring
-  come in Phase 8.
+- **release -> maintenance:** checks that the release is live and healthy in prod (the rest of this gate
+  arrived in Phase 8).
 
 **Verified on Docker:**
 - **Real deploys:** a staging deploy (Postgres, migrations, backend, nginx frontend, all healthy, smoke test
@@ -314,6 +315,94 @@ backup to restore if the schema changed.
   and canary need a load balancer (Kubernetes/Helm provider, Phase 9).
 - **Other providers:** `ssh-vm` and `k8s` deploys aren't implemented.
 - **DAST:** the OWASP ZAP scan isn't wired in yet.
+
+## What Phase 8 provides (operations, docs, handover, governance)
+
+| Toolset | Tools |
+|---|---|
+| `ops` | `observability_setup`, `observability_up`, `observability_down`, `metrics_snapshot`, `slo_define`, `slo_report`, `incident_open`, `incident_update`, `incident_resolve`, `incident_list`, `postmortem_generate`, `backup_schedule`, `backup_up`, `backup_down`, `dr_drill`, `dependency_update_check`, `maintenance_report` |
+| `docs` | `docs_generate`, `docs_site_build`, `api_docs_publish` |
+| `handover` | `license_report`, `training_material`, `handover_package` |
+| `governance` | `audit_export`, `policy_get`, `policy_set`, `compliance_checklist` |
+
+**Monitoring:**
+- **Metrics in the app:** the generated backend exposes Prometheus RED metrics at `/metrics`:
+  `http_requests_total` and `http_request_duration_seconds` by method, route template and status, plus
+  in-flight requests. Labels use route templates, so their number stays bounded.
+- **Stack per environment:** `observability_setup` generates Prometheus (scraping the backend over the
+  app's own network) and Grafana with a provisioned datasource and a RED dashboard. Grafana's admin password
+  is generated into the vault; anonymous users can only view. Both bind to 127.0.0.1.
+- **Alerts:** BackendDown, HighErrorRate (over 5% 5xx) and a multi-window fast-burn alert for every SLO.
+- **SLOs:** availability (non-5xx share) or latency (share under a histogram bucket), optionally per route.
+  `slo_report` shows each SLO's actual level and how much error budget is left. `metrics_snapshot` gives
+  rate, errors and p95 per route, plus firing alerts.
+
+**Incidents:** open with a severity (S1-S4) and impact, then update the timeline, mitigate and resolve with
+a root cause and actions. `postmortem_generate` writes a blameless postmortem.
+
+**Backups and disaster recovery:**
+- **Scheduled backups:** `backup_schedule` adds a sidecar that runs `pg_dump` every N hours into
+  `.sdlc/backups/` and prunes old dumps.
+- **Restore drills:** `dr_drill` restores a backup into a throw-away PostgreSQL container and checks the
+  Alembic version and row counts. It compares them with the live database, measures RTO and RPO, and then
+  removes the container. Production is never touched.
+- **Safe deploys to stopped environments:** a deploy to a stopped environment now starts its database
+  first, so the pre-deploy backup still runs.
+
+**Docs and handover:**
+- **Generated docs:** `docs_generate` writes the README, runbook (services, alerts, backups, incident
+  process, common problems), a user manual per entity, developer onboarding, CONTRIBUTING, SECURITY and a
+  Redoc API reference with the spec embedded.
+- **Docs site:** `docs_site_build` builds a searchable MkDocs Material site.
+- **License report:** `license_report` lists the licenses of shipped dependencies and flags strong
+  copyleft and unknown ones.
+- **Handover package:** `handover_package` zips everything a client needs:
+  - docs, training, architecture, ADRs, threat model and compliance checklists
+  - release notes, changelog, SBOMs and the deploy tree (compose, monitoring config, Helm)
+  - an environment checklist with secret names only, test and security evidence, known issues, contacts
+    and UAT sign-off
+  - `SHA256SUMS`
+
+  Rendered env files, database dumps and keys are never included.
+- **Git hygiene:** backups, exports and build output are added to the project's `.gitignore`.
+
+**Governance:**
+- **Policy:** `policy_set` overrides gate policy per project: coverage minimum, blocking severity,
+  monitored environment, and the backup, DR-drill and handover requirements. Relaxing a gate needs
+  confirmation, and every change is kept with its reason.
+- **Compliance checklists:** `compliance_checklist` scores GDPR, SOC 2 (lite) and ISO 27001 Annex A (lite)
+  controls against recorded evidence. It covers authentication, Argon2, access control, secrets, scans,
+  SBOM, tests, change management, monitoring, backups, restore drills, incidents, detected personal data
+  and erasure endpoints. Controls that need a person are marked manual. This is a readiness check, not a
+  certification.
+- **Audit export:** `audit_export` writes the redacted audit trail as JSONL or CSV.
+
+**Gate release -> maintenance** (no longer a manual override):
+- the release is live and healthy in prod
+- no open S1/S2 incidents
+- monitoring is configured
+- scheduled backups are set up
+- a successful DR drill within 30 days
+- a complete handover package for the current version, with UAT sign-off
+
+**Verified on Docker with the Bakery sample:**
+- **Upgrade:** regenerated with metrics (45/45 backend tests, 95% coverage) and released as 0.2.0 through
+  staging to prod.
+- **Monitoring:** Prometheus scraped the prod backend and Grafana showed live per-route rates, 4xx ratio,
+  latency quantiles and `up`. `metrics_snapshot` and `slo_report` read the same data.
+- **Backups:** the backup sidecar took a dump. The DR drill restored it in about 3.5 s and reported a row
+  added after the backup as drift from live.
+- **Lifecycle:** an incident went from open to postmortem. Docs, the docs site, licenses, training and a
+  55-file handover zip were generated, with no env files or dumps inside. Compliance checklists ran.
+- **Gate:** the project advanced to `maintenance` with every gate rule passing.
+- **Repeatable:** run the drill with `SDLC_SLOW_TESTS=1 pytest -k dr_drill` (Docker required).
+
+**Not yet:**
+- **Alert delivery:** alerts show in Prometheus, but no Alertmanager or receivers (e-mail, Slack) are set
+  up.
+- **Off-site backups:** backups stay on the host. Copying them off-site (S3 and similar) is up to you.
+- **Uptime probes:** monitoring for `ssh-vm` and `k8s` environments, and blackbox uptime probes, arrive
+  with those providers.
 
 ### Resources and prompts
 Resources: `sdlc://server/info`, `sdlc://standards`, `sdlc://standards/{topic}` (definition-of-done,

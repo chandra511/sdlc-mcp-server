@@ -61,7 +61,7 @@ async def test_toolsets_enable_disable(app: App) -> None:
         listing = _data(await client.call_tool("toolsets_list", {}))
         by = {t["name"]: t for t in listing}
         assert by["core"]["status"] == "available" and by["core"]["enabled"]
-        assert by["docs"]["status"] == "planned"
+        assert all(t["status"] == "available" for t in listing)  # every planned toolset is implemented
 
         res = _data(await client.call_tool("toolsets_disable", {"names": ["docs"]}))
         assert "docs" in res["disabled_now"]

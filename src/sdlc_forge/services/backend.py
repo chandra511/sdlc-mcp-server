@@ -42,6 +42,7 @@ STATIC: list[tuple[str, str, str]] = [
     ("app/services/base.py.j2", "app/services/base.py", "owned"),
     ("app/api/deps.py.j2", "app/api/deps.py", "owned"),
     ("app/api/health.py.j2", "app/api/health.py", "owned"),
+    ("app/core/metrics.py.j2", "app/core/metrics.py", "owned"),
     ("tests/conftest.py.j2", "tests/conftest.py", "owned"),
     ("tests/test_health.py.j2", "tests/test_health.py", "owned"),
     ("tests/test_migrations.py.j2", "tests/test_migrations.py", "owned"),
@@ -81,6 +82,15 @@ HEALTH_ENDPOINTS = [
             "type": "object",
             "properties": {"status": {"type": "string"}, "database": {"type": "string"}},
         },
+    },
+    {
+        "method": "GET",
+        "path": "/metrics",
+        "summary": "Prometheus metrics",
+        "operation_id": "get_metrics",
+        "auth_required": False,
+        "tags": ["Health"],
+        "response": {"type": "string"},
     },
 ]
 
@@ -317,6 +327,11 @@ def generate(
         raise SDLCError(f"required references form a cycle ({exc}); make one of them optional") from exc
     be = backend_state(project)
     auth = be.get("auth") == "jwt"
+    if not dry_run:
+        designed = {(e.method, e.path) for e in _endpoints(s, project)}
+        missing = [e for e in HEALTH_ENDPOINTS if (e["method"], e["path"]) not in designed]
+        if missing:
+            api.upsert_endpoints(s, project, missing, replace=False)
     endpoints = _endpoints(s, project)
     lint = api.lint(s, project)
     api_errors = [i for i in lint["issues"] if i["severity"] == "error"]
@@ -341,9 +356,11 @@ def generate(
     all_roles = sorted({r for e in endpoints for r in e.roles})
     if all_roles:
         values = set((role_field or {}).get("enum_values") or [])
-        missing = [r for r in all_roles if r not in values]
-        if missing:
-            raise SDLCError(f"endpoint roles {missing} are not values of User.role; add them to the enum")
+        unknown_roles = [r for r in all_roles if r not in values]
+        if unknown_roles:
+            raise SDLCError(
+                f"endpoint roles {unknown_roles} are not values of User.role; add them to the enum"
+            )
 
     by_name = {e.name: e for e in entities}
     classified = cg.classify(endpoints, entities, auth)

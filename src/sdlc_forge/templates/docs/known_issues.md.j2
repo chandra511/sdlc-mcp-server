@@ -1,0 +1,21 @@
+# Known issues: {{ project.name }} {{ version }}
+
+## Open defects ({{ defects | length }})
+
+| Key | Severity | Priority | Title | Status | Workaround |
+|---|---|---|---|---|---|
+{% for d in defects %}
+| {{ d.key }} | {{ d.severity }} | {{ d.priority }} | {{ d.title | cell }} | {{ d.status }} | TODO |
+{% else %}
+| - | | | none | | |
+{% endfor %}
+
+## Open quality and security findings ({{ findings | length }})
+
+| Severity | Tool | Finding | Where |
+|---|---|---|---|
+{% for f in findings | sort(attribute="severity") %}
+| {{ f.severity }} | {{ f.tool }} | {{ f.title | cell }} | {{ f.package or f.file or "-" }}{% if f.line %}:{{ f.line }}{% endif %} |
+{% else %}
+| - | | none | |
+{% endfor %}

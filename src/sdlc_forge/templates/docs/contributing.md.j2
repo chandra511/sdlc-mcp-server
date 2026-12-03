@@ -1,0 +1,16 @@
+# Contributing to {{ project.name }}
+
+1. Create a branch: `feature/<story>-<short-name>` or `fix/<defect>-<short-name>`.
+2. Make the change with tests. Keep pull requests small and focused.
+3. Run the checks locally:
+{% if has_backend %}
+   - `cd backend && .venv/bin/ruff check . && .venv/bin/mypy app && .venv/bin/pytest --cov=app`
+{% endif %}
+{% if has_frontend %}
+   - `cd frontend && npm run lint && npm run typecheck && npm test`
+{% endif %}
+4. Commit with Conventional Commits: `feat(orders): add cancellation`, `fix: ...`, `docs: ...`.
+   Breaking changes: `feat!:` or a `BREAKING CHANGE:` footer.
+5. Open a pull request; describe the change, link the story or defect and say how you tested it.
+6. Database changes: add a new Alembic revision; make it reversible and safe on existing data.
+7. Never commit secrets or `.env` files. Report vulnerabilities as described in SECURITY.md.

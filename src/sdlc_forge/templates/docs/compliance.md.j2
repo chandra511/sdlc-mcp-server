@@ -1,0 +1,20 @@
+{% set names = {"gdpr": "GDPR", "soc2-lite": "SOC 2 (lite)", "iso27001-lite": "ISO/IEC 27001:2022 Annex A (lite)"} %}
+# {{ names[framework] }} readiness: {{ project.name }}
+
+Generated {{ generated_at }} by SDLC Forge from recorded evidence (code, scans, tests, releases, operations).
+This is a readiness checklist for the engineering controls, not a certification or legal advice. Controls marked
+**manual** need a person to confirm and file evidence.
+
+**{{ counts.pass }} pass, {{ counts.fail }} fail, {{ counts.manual }} manual.**
+
+| Ref | Control | Status | Evidence |
+|---|---|---|---|
+{% for r in rows %}
+| {{ r.ref }} | {{ r.control | cell }} | {{ {"pass": "pass", "fail": "**FAIL**", "manual": "manual"}[r.status] }} | {{ r.evidence | cell }} |
+{% endfor %}
+
+## Sign-off
+
+| Reviewer | Role | Date |
+|---|---|---|
+| | | |

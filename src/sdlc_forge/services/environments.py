@@ -273,6 +273,8 @@ def render(
     port = str(cfg.get("values", {}).get("PUBLIC_PORT") or containers.ENV_PORTS.get(env_name, 8090))
     values = {
         "COMPOSE_PROJECT_NAME": f"{project.slug}-{env_name}",
+        # the app network, for sidecar stacks (monitoring, backups) that join it
+        "APP_NETWORK": f"{project.slug}-{env_name}_internal",
         "ENVIRONMENT": env_name,
         "REGISTRY": "local",
         "IMAGE_TAG": image_tag or cfg.get("image_tag") or project.version,

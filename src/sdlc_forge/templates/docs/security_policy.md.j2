@@ -1,0 +1,22 @@
+# Security policy: {{ project.name }}
+
+## Supported versions
+
+Only the latest released version ({{ project.version }}) receives security fixes, as patch releases.
+
+## Reporting a vulnerability
+
+Do not open a public issue. Contact
+{% for st in stakeholders if st.role in ("security", "ops") %}{{ st.name }}{% if st.contact %} ({{ st.contact }}){% endif %}{{ ", " if not loop.last }}{% else %}the project owner{% endfor %}
+with a description, steps to reproduce and the impact. We acknowledge within 2 working days and aim to fix
+critical issues within 7 days and high ones within 30.
+
+## How the application is protected
+
+- Passwords hashed with Argon2id; accounts lock after repeated failed sign-ins.
+- Short-lived JWT access tokens with refresh tokens; role-based access on every protected endpoint.
+- Security headers on every response (nosniff, frame denial, no referrer, HSTS outside development).
+- Containers run as non-root, read-only, with all Linux capabilities dropped.
+- Secrets are stored encrypted and injected at deploy time; never committed.
+- Every build is scanned: static analysis, dependency vulnerabilities, secrets, container images; SBOMs are
+  published with each release.

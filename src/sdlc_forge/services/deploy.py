@@ -20,6 +20,7 @@ from sdlc_forge.db.models import Build, Deployment, Environment, Project
 from sdlc_forge.services import containers
 from sdlc_forge.services import environments as envs
 from sdlc_forge.services.common import to_dict
+from sdlc_forge.services.projects import ensure_ignored
 
 
 def dep_dict(d: Deployment) -> dict[str, Any]:
@@ -175,7 +176,7 @@ async def deploy(
         _step(dep, "promotion-check", True, note="same image ids as the source environment")
     if previous is not None and (env.protected or previous.status == "healthy"):
         try:
-            backup = await db_backup(s, vault, workspace, runner, project, env_name)
+            backup = await db_backup(s, vault, workspace, runner, project, env_name, start_db=True)
             dep.backup = backup["file"]
             _step(dep, "backup", True, file=backup["file"])
         except SDLCError as exc:
@@ -339,11 +340,35 @@ def history(s: Session, project: Project, env_name: str, limit: int) -> list[dic
 
 
 async def db_backup(
-    s: Session, vault: Vault, workspace: Workspace, runner: Runner, project: Project, env_name: str
+    s: Session,
+    vault: Vault,
+    workspace: Workspace,
+    runner: Runner,
+    project: Project,
+    env_name: str,
+    *,
+    start_db: bool = False,
 ) -> dict[str, Any]:
     envs.render(s, vault, workspace, project, env_name)
     user = containers.db_name(project)
-    stamp = time.strftime("%Y%m%d-%H%M%S")
+    db_running = any(
+        x["service"] == "db" and x["state"] == "running"
+        for x in await envs.ps(runner, workspace, project, env_name)
+    )
+    started_db = False
+    if not db_running:
+        if not start_db:
+            raise SDLCError(f"the {env_name} database is not running; start the environment first (env_up)")
+        # Only the database: its volume outlives a stopped stack, so it can be backed up before deploying.
+        up = await envs.compose(
+            runner, workspace, project, env_name, "up", "-d", "--no-build", "--wait", "db", timeout=240
+        )
+        if not up.ok:
+            raise SDLCError(
+                f"could not start the {env_name} database: {(up.stderr or up.stdout).strip()[-300:]}"
+            )
+        started_db = True
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())  # UTC, like the scheduled backups
     inside = f"/tmp/sdlc-backup-{stamp}.dump"  # noqa: S108 - path inside the database container
     res = await envs.compose(
         runner,
@@ -366,6 +391,7 @@ async def db_backup(
     if not res.ok:
         raise SDLCError(f"pg_dump failed: {(res.stderr or res.stdout).strip()[-300:]}")
     dest = workspace.project_path(project.slug, f".sdlc/backups/{env_name}-{stamp}.dump")
+    ensure_ignored(workspace.project_dir(project.slug))
     dest.parent.mkdir(parents=True, exist_ok=True)
     cp = await envs.compose(
         runner, workspace, project, env_name, "cp", f"db:{inside}", str(dest), timeout=300
@@ -375,7 +401,12 @@ async def db_backup(
     )
     if not cp.ok or not dest.is_file():
         raise SDLCError(f"copying the backup out failed: {(cp.stderr or cp.stdout).strip()[-300:]}")
-    return {"env": env_name, "file": workspace.relative(dest), "bytes": dest.stat().st_size}
+    return {
+        "env": env_name,
+        "file": workspace.relative(dest),
+        "bytes": dest.stat().st_size,
+        **({"started_db": True} if started_db else {}),
+    }
 
 
 async def db_restore(

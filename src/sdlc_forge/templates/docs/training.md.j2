@@ -1,0 +1,60 @@
+{% set titles = {"end_users": "End users", "administrators": "Administrators", "support": "Support team"} %}
+# {{ project.name }} training: {{ titles[audience] }}
+
+Version {{ project.version }}. Duration: about {{ "1 hour" if audience == "end_users" else "2 hours" }}.
+
+## Objectives
+
+{% if audience == "end_users" %}
+By the end you can sign in, find, create, change and delete records, and report a problem well.
+{% elif audience == "administrators" %}
+By the end you can manage users and roles, read the dashboards, take and restore backups and deploy a release.
+{% else %}
+By the end you can triage a user report, read logs and metrics, and run the incident process.
+{% endif %}
+
+## Agenda
+
+{% if audience == "end_users" %}
+1. Tour of the application and signing in (10 min)
+{% for e in entities[:6] %}
+{{ loop.index + 1 }}. Working with {{ e.name }} (5-10 min)
+{% endfor %}
+{{ entities[:6] | length + 2 }}. Getting help and reporting problems (5 min)
+{% elif audience == "administrators" %}
+1. Environments and URLs; where secrets live (15 min)
+2. Users, roles and locked accounts (15 min)
+3. Monitoring: Grafana dashboard, alerts, SLOs (20 min)
+4. Backups, restore and the DR drill (20 min)
+5. Releases: candidate, approval, publish, rollback (30 min)
+6. Incidents and postmortems (20 min)
+{% else %}
+1. Triage: reproduce, collect the request id and time (20 min)
+2. Logs (`env_logs`), metrics (`metrics_snapshot`) and health (`env_health`) (30 min)
+3. Known issues and workarounds (20 min)
+4. Escalation and incidents (20 min)
+{% endif %}
+
+## Hands-on exercises
+
+{% if audience == "end_users" %}
+{% for e in entities[:4] %}
+- [ ] Create a {{ e.name }}, change one field, find it again, then delete it.
+{% endfor %}
+- [ ] Sign out and sign back in.
+{% elif audience == "administrators" %}
+- [ ] Open Grafana and find the slowest route of the last hour.
+- [ ] Take a backup of staging and run a DR drill from it.
+- [ ] Deploy the current release to staging and roll it back.
+{% else %}
+- [ ] Given a request id, find the matching log lines.
+- [ ] Open, update and resolve a practice incident; generate its postmortem.
+{% endif %}
+
+## Reference
+
+- User manual: docs/user_manual.md
+- Runbook: docs/runbook.md
+{% if audience != "end_users" %}
+- Architecture: docs/architecture/README.md
+{% endif %}

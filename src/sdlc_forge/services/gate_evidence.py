@@ -1,8 +1,10 @@
-"""Gate rules backed by recorded evidence (test runs, scans, defects, migrations):
-implementation -> testing and testing -> staging."""
+"""Gate rules backed by recorded evidence (test runs, scans, defects, migrations, deployments, releases,
+operations): implementation -> testing through release -> maintenance."""
 
 from __future__ import annotations
 
+import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -16,8 +18,45 @@ from sdlc_forge.services import findings as fnd
 POLICY: dict[str, Any] = {"coverage_min": 80, "block_on_severity": "high", "workspace_root": None}
 
 
+# Per-project overrides (``.sdlc/policy.json``, set with policy_set) and their defaults.
+PROJECT_POLICY_DEFAULTS: dict[str, Any] = {
+    "coverage_min": None,  # None: the server policy
+    "block_on_severity": None,
+    "monitored_env": "prod",
+    "require_backups": True,
+    "require_dr_drill": True,
+    "dr_drill_max_age_days": 30,
+    "require_handover": True,
+}
+
+
 def configure(**values: Any) -> None:
     POLICY.update(values)
+
+
+def _project_file(p: Project, rel: str) -> Path | None:
+    root = POLICY.get("workspace_root")
+    return None if root is None else Path(root) / p.slug / rel
+
+
+def project_policy(p: Project) -> dict[str, Any]:
+    """Effective policy for a project: server policy, then the project's own overrides."""
+    out = {**PROJECT_POLICY_DEFAULTS}
+    path = _project_file(p, ".sdlc/policy.json")
+    if path is not None and path.is_file():
+        out.update({k: v for k, v in json.loads(path.read_text(encoding="utf-8")).items() if k in out})
+    for key in ("coverage_min", "block_on_severity"):
+        if out[key] is None:
+            out[key] = POLICY[key]
+    return out
+
+
+def _ops(p: Project) -> dict[str, Any]:
+    path = _project_file(p, ".sdlc/ops.json")
+    if path is None or not path.is_file():
+        return {}
+    data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return data
 
 
 def _surfaces(p: Project) -> list[str]:
@@ -92,7 +131,7 @@ def unit_tests_green(s: Session, p: Project) -> tuple[bool, Any]:
 
 
 def coverage(s: Session, p: Project) -> tuple[bool, Any]:
-    minimum = POLICY["coverage_min"]
+    minimum = project_policy(p)["coverage_min"]
     run = fnd.latest_test(s, p, "backend")
     if run is None or run.coverage is None:
         return False, {"detail": "no backend test run with coverage yet", "minimum": minimum}
@@ -128,7 +167,7 @@ def e2e_green(s: Session, p: Project) -> tuple[bool, Any]:
 
 
 def dependencies_clean(s: Session, p: Project) -> tuple[bool, Any]:
-    threshold = POLICY["block_on_severity"]
+    threshold = project_policy(p)["block_on_severity"]
     ok = True
     evidence: dict[str, Any] = {}
     for t in _surfaces(p):
@@ -279,7 +318,7 @@ def release_documented(s: Session, p: Project) -> tuple[bool, Any]:
     }
 
 
-# ---- release -> maintenance (production part; handover and monitoring arrive in Phase 8) -----------------
+# ---- release -> maintenance -------------------------------------------------------------------------
 
 
 def released_and_live(s: Session, p: Project) -> tuple[bool, Any]:
@@ -290,3 +329,67 @@ def released_and_live(s: Session, p: Project) -> tuple[bool, Any]:
         "release": None if r is None else r.status,
         "prod": None if dep is None else {"version": dep.version, "status": dep.status},
     }
+
+
+def handover_ready(s: Session, p: Project) -> tuple[bool, Any]:
+    if not project_policy(p)["require_handover"]:
+        return True, {"detail": "not required by the project policy"}
+    h = _ops(p).get("handover")
+    if not h:
+        return False, {"detail": "no handover package yet (handover_package)"}
+    ok = h.get("version") == p.version and h.get("uat_signed_off") and not h.get("missing")
+    return bool(ok), {
+        "version": h.get("version"),
+        "current_version": p.version,
+        "zip": h.get("zip"),
+        "uat_signed_off": h.get("uat_signed_off"),
+        "missing": h.get("missing"),
+    }
+
+
+def monitoring_configured(s: Session, p: Project) -> tuple[bool, Any]:
+    env = project_policy(p)["monitored_env"]
+    o = (_ops(p).get("observability") or {}).get(env)
+    if not o:
+        return False, {"detail": f"no monitoring for {env} (observability_setup, observability_up)"}
+    return True, {"env": env, **o}
+
+
+def backups_configured(s: Session, p: Project) -> tuple[bool, Any]:
+    pol = project_policy(p)
+    if not pol["require_backups"]:
+        return True, {"detail": "not required by the project policy"}
+    env = pol["monitored_env"]
+    b = (_ops(p).get("backups") or {}).get(env)
+    return (
+        (True, {"env": env, **b})
+        if b
+        else (False, {"detail": f"no scheduled backups for {env} (backup_schedule)"})
+    )
+
+
+def dr_drill_recent(s: Session, p: Project) -> tuple[bool, Any]:
+    pol = project_policy(p)
+    if not pol["require_dr_drill"]:
+        return True, {"detail": "not required by the project policy"}
+    drills = [d for d in _ops(p).get("dr_drills") or [] if d.get("ok")]
+    if not drills:
+        return False, {"detail": "no successful disaster-recovery drill (dr_drill)"}
+    last = drills[-1]
+    age = (datetime.now(UTC) - datetime.fromisoformat(last["at"])).days
+    return age <= pol["dr_drill_max_age_days"], {
+        **last,
+        "age_days": age,
+        "max_age_days": pol["dr_drill_max_age_days"],
+    }
+
+
+def no_open_major_incidents(s: Session, p: Project) -> tuple[bool, Any]:
+    from sdlc_forge.db.models import Incident
+
+    rows = s.scalars(
+        select(Incident).where(
+            Incident.project_id == p.id, Incident.severity.in_(["S1", "S2"]), Incident.status != "resolved"
+        )
+    ).all()
+    return not rows, {"open_s1_s2": [f"{i.key} {i.severity} {i.title}" for i in rows]}

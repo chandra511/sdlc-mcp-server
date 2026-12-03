@@ -52,6 +52,9 @@ ignore = ["S603", "S101"]
 "src/sdlc_forge/services/codegen_ts.py" = ["E501"]
 "src/sdlc_forge/services/containers.py" = ["E501"]  # embedded Helm/YAML templates
 "src/sdlc_forge/services/cicd.py" = ["E501"]  # embedded pipeline definitions
+"src/sdlc_forge/services/ops.py" = ["E501"]  # embedded PromQL, compose and shell
+"src/sdlc_forge/services/handover.py" = ["E501"]  # embedded helper script and doc tables
+"src/sdlc_forge/services/governance.py" = ["E501"]  # control tables
 
 [tool.mypy]
 python_version = "3.11"

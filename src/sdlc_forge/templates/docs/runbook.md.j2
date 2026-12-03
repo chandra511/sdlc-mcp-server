@@ -1,0 +1,97 @@
+# Runbook: {{ project.name }}
+
+Operational guide for the people who run {{ project.name }} in production. Generated {{ generated_at }} by
+SDLC Forge. Commands assume the repository root as the working directory and Docker Compose.
+
+## Services
+
+| Service | What it does | Health |
+|---|---|---|
+| db | PostgreSQL 16 ({{ db_name }}) | `pg_isready` healthcheck |
+| migrate | One-off job: `alembic upgrade head` before the backend starts | exits 0 |
+| backend | REST API on port 8000 inside the network | `GET /healthz` (process), `GET /readyz` (database) |
+{% if has_frontend %}
+| frontend | nginx serving the web app, proxying `/api`, `/healthz`, `/readyz` to the backend | `GET /` |
+{% endif %}
+
+Metrics: `GET /metrics` on the backend (Prometheus format: `http_requests_total`,
+`http_request_duration_seconds`, `http_requests_in_progress`).
+
+## Environments
+
+| Environment | URL | Config keys | Secrets (names only) |
+|---|---|---|---|
+{% for e in envs %}
+| {{ e.name }}{% if e.protected %} (protected){% endif %} | {{ e.url or "-" }} | {{ e.config_keys | join(", ") or "-" }} | {{ e.secret_names | join(", ") or "-" }} |
+{% endfor %}
+
+Secrets live encrypted in the SDLC Forge vault and are rendered into `deploy/env/<env>.env` (never committed).
+
+## Start, stop, status
+
+```bash
+docker compose -p {{ project.slug }}-prod -f deploy/compose.yaml -f deploy/compose.prod.yaml --env-file deploy/env/prod.env up -d
+docker compose -p {{ project.slug }}-prod -f deploy/compose.yaml -f deploy/compose.prod.yaml --env-file deploy/env/prod.env ps
+docker compose -p {{ project.slug }}-prod -f deploy/compose.yaml -f deploy/compose.prod.yaml --env-file deploy/env/prod.env logs --tail 200 backend
+```
+
+With SDLC Forge: `env_up`, `env_health`, `env_logs`, `env_down`.
+
+## Deploying and rolling back
+
+1. A release candidate goes to staging (`release_candidate`), is tested and approved (`release_approve`).
+2. `release_publish` promotes the identical images to prod, runs the smoke test and tags `v<version>`.
+3. Any failed health or smoke check rolls back automatically to the last healthy version.
+4. Manual rollback: `rollback(env="prod")`. The database is **not** rolled back: if the release changed the
+   schema, restore the backup taken just before the deploy (`db_restore_env`).
+
+## Monitoring and alerts
+
+{% for env, o in ops.observability.items() %}
+- {{ env }}: Grafana {{ o.grafana_url }} (dashboard "{{ project.name }} - service RED"), Prometheus {{ o.prometheus_url }}
+{% else %}
+- Not configured yet: `observability_setup` then `observability_up`.
+{% endfor %}
+
+| Alert | Meaning | First steps |
+|---|---|---|
+| BackendDown | Prometheus cannot scrape the backend for 1 minute | `env_health`; `env_logs service=backend`; check the db container; redeploy the last healthy version |
+| HighErrorRate | More than 5% of requests are 5xx for 5 minutes | `metrics_snapshot` to find the route; backend logs by `X-Request-ID`; roll back if it started with a deploy |
+| SLOFastBurn_* | An SLO burns its monthly error budget 14x too fast | Treat as an incident (`incident_open`, S2 or higher) |
+
+### Service level objectives
+
+| SLO | Kind | Objective | Window |
+|---|---|---|---|
+{% for x in slos %}
+| {{ x.name }} | {{ x.kind }}{% if x.threshold_ms is defined %} (< {{ x.threshold_ms }} ms){% endif %} | {{ x.objective }}% | {{ x.window_days }} days |
+{% endfor %}
+
+## Backups and restore
+
+{% for env, b in ops.backups.items() %}
+- {{ env }}: `pg_dump` every {{ b.interval_hours }} h by the backup sidecar, kept {{ b.keep_days }} days, in `.sdlc/backups/` (RPO {{ b.interval_hours }} h).
+{% else %}
+- Scheduled backups are not configured (`backup_schedule`, `backup_up`). Every deploy still takes a backup first.
+{% endfor %}
+- Ad-hoc backup: `db_backup_env`. Restore: `db_restore_env` (takes a safety backup first).
+- Prove restores work regularly with `dr_drill` (restores into a throw-away database, measures RTO/RPO).
+{% if ops.dr_drills %}
+- Last drill: {{ ops.dr_drills[-1].at }}, {{ "succeeded" if ops.dr_drills[-1].ok else "FAILED" }}, RTO {{ ops.dr_drills[-1].rto_seconds }} s.
+{% endif %}
+
+## Incidents
+
+1. Declare: `incident_open` with severity (S1 outage, S2 major degradation, S3 minor, S4 cosmetic) and impact.
+2. Tell the client within 30 minutes for S1/S2; record every action with `incident_update`.
+3. Mitigate first (roll back, disable a feature flag with `feature_flag_set`), then find the root cause.
+4. Close with `incident_resolve`; write the blameless postmortem with `postmortem_generate` within 5 working days.
+
+## Common problems
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| backend restarting, "password authentication failed" | POSTGRES_PASSWORD changed after the volume was created | Restore the old secret, or back up, recreate the volume and restore |
+| migrate job exited non-zero | Migration failed against current data | `env_logs service=migrate`; fix the migration, release a patch |
+| `/readyz` 503 | Database unreachable | Check the db container health and disk space |
+| 401 for every user | SECRET_KEY rotated | Expected: users sign in again |
