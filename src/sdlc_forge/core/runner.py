@@ -42,6 +42,8 @@ class CommandRule:
     deny_flags: tuple[str, ...] = ()
     # Global flags that take a separate value (``-n prod``); their value is not a subcommand word.
     value_flags: tuple[str, ...] = ()
+    # Case-insensitive fragments refused anywhere in the arguments (e.g. ssh -o ProxyCommand=...).
+    deny_values: tuple[str, ...] = ()
 
 
 DEFAULT_RULES: dict[str, CommandRule] = {
@@ -87,6 +89,15 @@ DEFAULT_RULES: dict[str, CommandRule] = {
     "helm": CommandRule(
         confirm=(("install",), ("upgrade",), ("uninstall",), ("rollback",)),
         value_flags=("-n", "--namespace", "--kube-context", "--kubeconfig"),
+    ),
+    # ssh-vm provider. Options that make ssh/scp run local programs are refused.
+    "ssh": CommandRule(
+        deny_flags=("-F", "-M", "-S"),
+        deny_values=("proxycommand", "localcommand", "permitlocalcommand", "knownhostscommand"),
+    ),
+    "scp": CommandRule(
+        deny_flags=("-F", "-S", "-J"),
+        deny_values=("proxycommand", "localcommand", "permitlocalcommand", "knownhostscommand"),
     ),
     "gitleaks": CommandRule(),
     "trivy": CommandRule(),
@@ -325,6 +336,9 @@ class Runner:
             needle = flag.lower() if flag.startswith("--") else flag
             if any(a == needle or a.startswith(needle + "=") for a in hay):
                 raise PolicyError(f"flag {flag!r} is not allowed for {key}")
+        for bad in rule.deny_values:
+            if any(bad in a for a in lowered):
+                raise PolicyError(f"{bad!r} is not allowed in {key} arguments")
         words = _leading_words(args, rule.value_flags)
         for pattern in rule.deny:
             if _matches(words, args, pattern):

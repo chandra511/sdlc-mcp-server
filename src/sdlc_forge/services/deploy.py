@@ -4,7 +4,6 @@ promotion of the same images, PostgreSQL backups and restores."""
 from __future__ import annotations
 
 import json
-import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -17,10 +16,9 @@ from sdlc_forge.core.runner import Runner
 from sdlc_forge.core.vault import Vault
 from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import Build, Deployment, Environment, Project
-from sdlc_forge.services import containers
+from sdlc_forge.services import containers, providers
 from sdlc_forge.services import environments as envs
 from sdlc_forge.services.common import to_dict
-from sdlc_forge.services.projects import ensure_ignored
 
 
 def dep_dict(d: Deployment) -> dict[str, Any]:
@@ -122,17 +120,7 @@ async def _start(
     env: Environment,
     version: str,
 ) -> dict[str, Any]:
-    envs.render(s, vault, workspace, project, env.name, image_tag=version)
-    res = await envs.compose(
-        runner, workspace, project, env.name, "up", "-d", "--no-build", "--remove-orphans"
-    )
-    if not res.ok:
-        return {
-            "healthy": False,
-            "reason": "docker compose up failed",
-            "output_tail": (res.stdout + res.stderr).strip().splitlines()[-15:],
-        }
-    return await envs.wait_healthy(runner, workspace, project, env.name)
+    return await providers.get(s, vault, workspace, runner, project, env).up(version)
 
 
 async def deploy(
@@ -151,9 +139,9 @@ async def deploy(
     from sdlc_forge.services import testing
 
     env = envs.get_env(s, project, env_name)
-    if env.provider != "compose":
-        raise SDLCError(f"{env_name} uses the {env.provider} provider; only compose deploys are implemented")
-    envs.compose_files(workspace, project, env_name)
+    provider = providers.get(s, vault, workspace, runner, project, env)
+    target = await provider.check()
+    # images are always built on this machine (build once); the provider ships them to its target
     await containers._docker_ready(runner, workspace.project_dir(project.slug))
     version = version or project.version
     strategy = (env.config or {}).get("deploy_strategy", "recreate")
@@ -174,8 +162,8 @@ async def deploy(
             dep,
             "strategy",
             True,
-            note=f"{strategy} requested; the compose provider recreates containers "
-            "(short downtime) and relies on automatic rollback",
+            note=f"{strategy} requested; the {env.provider} provider uses its own rollout "
+            "(compose recreates containers with a short downtime) and relies on automatic rollback",
         )
     # promotions deploy the exact image ids the source environment tested, whatever HEAD is now
     images = await ensure_images(s, workspace, runner, project, version, check_source=not expected_images)
@@ -199,9 +187,12 @@ async def deploy(
             s.flush()
             raise SDLCError(f"promotion aborted: images differ from the source environment: {mismatch}")
         _step(dep, "promotion-check", True, note="same image ids as the source environment")
+    shipped = await provider.ship(images)
+    if shipped:
+        _step(dep, "ship", True, target=target.get("target"), images=shipped)
     if previous is not None and (env.protected or previous.status == "healthy"):
         try:
-            backup = await db_backup(s, vault, workspace, runner, project, env_name, start_db=True)
+            backup = await provider.backup(start_db=True)
             dep.backup = backup["file"]
             _step(dep, "backup", True, file=backup["file"])
         except SDLCError as exc:
@@ -233,7 +224,7 @@ async def deploy(
     dep.status = "failed"
     dep.finished_at = datetime.now(UTC)
     reason = health.get("reason") or "smoke test failed"
-    log_tail = await envs.logs(runner, workspace, project, env_name, None, 40)
+    log_tail = await provider.logs(None, 40)
     out: dict[str, Any] = {"ok": False, "deployment": dep_dict(dep), "reason": reason, "logs_tail": log_tail}
     joined = "\n".join(log_tail).lower()
     if "password authentication failed" in joined:
@@ -374,64 +365,8 @@ async def db_backup(
     *,
     start_db: bool = False,
 ) -> dict[str, Any]:
-    envs.render(s, vault, workspace, project, env_name)
-    user = containers.db_name(project)
-    db_running = any(
-        x["service"] == "db" and x["state"] == "running"
-        for x in await envs.ps(runner, workspace, project, env_name)
-    )
-    started_db = False
-    if not db_running:
-        if not start_db:
-            raise SDLCError(f"the {env_name} database is not running; start the environment first (env_up)")
-        # Only the database: its volume outlives a stopped stack, so it can be backed up before deploying.
-        up = await envs.compose(
-            runner, workspace, project, env_name, "up", "-d", "--no-build", "--wait", "db", timeout=240
-        )
-        if not up.ok:
-            raise SDLCError(
-                f"could not start the {env_name} database: {(up.stderr or up.stdout).strip()[-300:]}"
-            )
-        started_db = True
-    stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())  # UTC, like the scheduled backups
-    inside = f"/tmp/sdlc-backup-{stamp}.dump"  # noqa: S108 - path inside the database container
-    res = await envs.compose(
-        runner,
-        workspace,
-        project,
-        env_name,
-        "exec",
-        "-T",
-        "db",
-        "pg_dump",
-        "-U",
-        user,
-        "-d",
-        user,
-        "-Fc",
-        "-f",
-        inside,
-        timeout=900,
-    )
-    if not res.ok:
-        raise SDLCError(f"pg_dump failed: {(res.stderr or res.stdout).strip()[-300:]}")
-    dest = workspace.project_path(project.slug, f".sdlc/backups/{env_name}-{stamp}.dump")
-    ensure_ignored(workspace.project_dir(project.slug))
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    cp = await envs.compose(
-        runner, workspace, project, env_name, "cp", f"db:{inside}", str(dest), timeout=300
-    )
-    await envs.compose(
-        runner, workspace, project, env_name, "exec", "-T", "db", "rm", "-f", inside, timeout=60
-    )
-    if not cp.ok or not dest.is_file():
-        raise SDLCError(f"copying the backup out failed: {(cp.stderr or cp.stdout).strip()[-300:]}")
-    return {
-        "env": env_name,
-        "file": workspace.relative(dest),
-        "bytes": dest.stat().st_size,
-        **({"started_db": True} if started_db else {}),
-    }
+    env = envs.get_env(s, project, env_name)
+    return await providers.get(s, vault, workspace, runner, project, env).backup(start_db=start_db)
 
 
 async def db_restore(
@@ -446,40 +381,22 @@ async def db_restore(
     src = workspace.project_path(project.slug, f".sdlc/backups/{backup.rsplit('/', 1)[-1]}")
     if not src.is_file() or not src.name.startswith(f"{env_name}-") or src.suffix != ".dump":
         raise SDLCError(f"backup {backup!r} not found for {env_name} (see db_backup_list)")
-    safety = await db_backup(s, vault, workspace, runner, project, env_name)
-    user = containers.db_name(project)
-    inside = "/tmp/sdlc-restore.dump"  # noqa: S108 - path inside the database container
-    cp = await envs.compose(runner, workspace, project, env_name, "cp", str(src), f"db:{inside}", timeout=300)
-    if not cp.ok:
-        raise SDLCError(f"copying the backup in failed: {(cp.stderr or cp.stdout).strip()[-300:]}")
-    res = await envs.compose(
-        runner,
-        workspace,
-        project,
-        env_name,
-        "exec",
-        "-T",
-        "db",
-        "pg_restore",
-        "-U",
-        user,
-        "-d",
-        user,
-        "--clean",
-        "--if-exists",
-        "--no-owner",
-        inside,
-        timeout=1800,
-    )
-    await envs.compose(
-        runner, workspace, project, env_name, "exec", "-T", "db", "rm", "-f", inside, timeout=60
-    )
+    provider = providers.get(s, vault, workspace, runner, project, envs.get_env(s, project, env_name))
+    before = (src.stat().st_size, src.stat().st_mtime_ns)
+    safety = await provider.backup()
+    if (
+        workspace.project_path(project.slug, safety["file"].split("/", 1)[1]) == src
+        or (src.stat().st_size, src.stat().st_mtime_ns) != before
+    ):
+        raise SDLCError(
+            "the safety backup would have replaced the backup being restored; nothing was restored"
+        )
+    res = await provider.restore(src)
     return {
-        "ok": res.ok,
         "env": env_name,
         "restored_from": workspace.relative(src),
         "previous_saved_as": safety["file"],
-        **({} if res.ok else {"error": res.stderr.strip()[-400:]}),
+        **res,
     }
 
 

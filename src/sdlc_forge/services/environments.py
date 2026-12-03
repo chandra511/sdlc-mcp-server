@@ -330,6 +330,14 @@ async def compose(
     timeout: float = 900,
     confirmed: bool = False,
 ) -> Any:
+    """Run docker compose for an environment: locally, or on its host over SSH for the ssh-vm provider."""
+    env = next((e for e in project.environments if e.name == env_name), None)
+    if env is not None and env.provider == "ssh-vm":
+        from sdlc_forge.services import sshremote
+
+        return await sshremote.run(
+            runner, workspace, project, env, sshremote.compose_words(project, env, *args), timeout=timeout
+        )
     return await runner.run(
         [*_compose_args(workspace, project, env_name), *args],
         cwd=workspace.project_dir(project.slug),
@@ -435,12 +443,18 @@ async def down(
 
 
 async def health(
-    s: Session, workspace: Workspace, runner: Runner, project: Project, env_name: str
+    s: Session,
+    workspace: Workspace,
+    runner: Runner,
+    project: Project,
+    env_name: str,
+    services: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     from sdlc_forge.services import testing as tst
 
     env = get_env(s, project, env_name)
-    services = await ps(runner, workspace, project, env_name)
+    if services is None:
+        services = await ps(runner, workspace, project, env_name)
     checks: dict[str, Any] = {}
     if env.url:
         for path in ("/healthz", "/readyz"):

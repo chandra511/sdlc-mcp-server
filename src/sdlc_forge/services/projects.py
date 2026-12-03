@@ -89,6 +89,7 @@ site/
 handover/*.zip
 deploy/observability/alertmanager/*/secrets/
 .sdlc/reports/dast/
+.sdlc/ship/
 # OS / editors
 .DS_Store
 Thumbs.db
@@ -105,6 +106,7 @@ SENSITIVE_IGNORES = (
     "handover/*.zip",
     "deploy/observability/alertmanager/*/secrets/",
     ".sdlc/reports/dast/",
+    ".sdlc/ship/",
 )
 
 

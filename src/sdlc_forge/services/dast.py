@@ -74,6 +74,10 @@ async def scan(
     if mode not in ("baseline", "api"):
         raise SDLCError("mode is baseline (passive) or api (active scan driven by the OpenAPI document)")
     env = envs.get_env(s, project, env_name)
+    if env.provider != "compose":
+        raise SDLCError(
+            f"dast_scan runs ZAP on the app's local Docker network; {env_name} uses {env.provider}"
+        )
     if mode == "api" and env.protected:
         raise SDLCError(
             f"{env_name} is protected: the api mode sends attack payloads; run it against staging instead"

@@ -467,9 +467,73 @@ writes `docs/compliance/asvs-l<level>.md`. The same frameworks are available thr
   `BackendDown` (the prod backend stopped for about 80 s) both reached a webhook receiver.
 - **ASVS:** L1 and L2 checklists ran against the sample.
 
+### Deploy providers
+
+`deploy`, `promote` and `rollback` keep the delivery policy: gates, build once, promotion by image id,
+pre-deploy backup, smoke test and automatic rollback. A provider only implements the contract `check`,
+`ship`, `up`, `status`, `logs`, `down`, `backup` and `restore`. Contract tests run the whole policy
+against a fake provider.
+
+| Provider | Target | Images | Configure with |
+|---|---|---|---|
+| `compose` | Docker Compose on this machine | built here | (default) |
+| `ssh-vm` | the same compose files on a Docker host over SSH | `docker save` -> scp -> `docker load`, skipped when the host has the same layers | `env_ssh_configure` |
+| `k8s` | plain manifests applied with kubectl | shared on Docker Desktop (kind and kubeadm), otherwise from your registry (`image_push`, `REGISTRY`) | `env_k8s_configure` |
+
+**ssh-vm:**
+- **Files on the host:** compose files and the rendered env file (mode 600) are copied to
+  `~/sdlc-forge/<project>-<env>`, and every compose command runs there.
+- **Unchanged tools:** health, logs, `pg_dump` backups and restores (dumps travel over scp) and the DR
+  drill's live comparison all work.
+- **SSH safety:**
+  - Host keys are trusted on first use, then pinned in the project's `.sdlc/ssh/known_hosts`; your
+    `~/.ssh` is never touched.
+  - Batch mode only, with keys or an agent.
+  - Remote commands are shell-quoted.
+  - The runner refuses ssh/scp options that run local programs (`ProxyCommand`, `LocalCommand`, `-F`, scp
+    `-S`).
+- **Image identity:** checked by layer digests, because image ids differ between Docker's containerd and
+  classic image stores.
+
+**k8s:**
+- **What a deploy creates:**
+  - a namespace per environment
+  - PostgreSQL as a StatefulSet with a volume claim
+  - a migration Job per version (waits for the database)
+  - backend and frontend Deployments: non-root, read-only root, all capabilities dropped, readiness and
+    liveness probes, rolling updates with no unavailable pods
+  - a public Service: a LoadBalancer on real clusters (`expose=loadbalancer`). On `docker-desktop` it's the
+    default `expose=port-forward`: a ClusterIP plus a managed `kubectl port-forward` on
+    `127.0.0.1:<public_port>`, restarted after each rollout and stopped by `env_down`. Docker Desktop's kind
+    mode gives LoadBalancers an address on its internal network that this machine can't reach.
+- **Secrets:** built from the vault and sent to kubectl on stdin. They never touch disk and never go in
+  the ConfigMap (including `DATABASE_URL`, which embeds the password).
+- **Explicit context:** every call names the configured context, whatever kubectl's current context is.
+
+Monitoring and backup sidecars and in-network DAST still need the `compose` provider; they refuse others
+with a clear message.
+
+**Verified:** an `ssh-vm` environment of the Bakery sample was deployed to a throw-away docker-in-docker
+host over SSH.
+- **First deploy:** images were shipped and their layers verified; migrations ran, everything was healthy
+  and the smoke test passed through the published port.
+- **Redeploy:** it skipped shipping and took a remote pre-deploy backup.
+- **Data:** backup and restore over SSH worked, and the DR drill compared row counts with the live VM.
+- **Repeatable:** `SDLC_SLOW_TESTS=1 pytest -k ssh_ship_to_a_real_docker_host` repeats the SSH part.
+
+**Verified on Kubernetes:** the same sample was deployed to Docker Desktop's Kubernetes (kind, v1.34.3).
+- **Deploy:** migrations ran as a Job, the pods were healthy, and `/healthz`, `/readyz` and the smoke test
+  passed through the forward.
+- **Data:** logs, `pg_dump` backup and restore (via `kubectl exec`/`cp`), and a DR drill from the cluster's
+  backup worked.
+- **Upgrades:** a rolling update to 0.2.1, then `rollback` to 0.2.2.
+- **Bugs fixed along the way:**
+  - pod status is read with a narrow jsonpath query (full pod JSON contains token-like keys that the
+    output redactor masks)
+  - backup file names are unique within a second, and restore refuses if its safety backup would touch the
+    dump being restored
+
 **Not yet (rest of Phase 9):**
-- **Deploy providers:** `ssh-vm` (compose over SSH) and Kubernetes/Helm deploys with provider contract
-  tests.
 - **Integrations and stacks:** GitHub Issues / Jira sync, a second stack pack (Django or Next.js), and a
   guide for extension authors.
 

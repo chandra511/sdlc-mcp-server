@@ -84,6 +84,14 @@ def _compose_env(env_name: str) -> None:
         raise SDLCError("observability, scheduled backups and DR drills are for compose environments")
 
 
+def _local_compose(s: Session, project: Project, env_name: str, what: str) -> None:
+    """Sidecar stacks join the app's Docker network on this machine: compose provider only (for now)."""
+    _compose_env(env_name)
+    env = envs.get_env(s, project, env_name)
+    if env.provider != "compose":
+        raise SDLCError(f"{what} runs next to local compose environments; {env_name} uses {env.provider}")
+
+
 # ---- SLOs --------------------------------------------------------------------------------------------------
 
 
@@ -277,8 +285,7 @@ def _dashboard(project: Project) -> dict[str, Any]:
 def observability_setup(
     s: Session, vault: Vault, workspace: Workspace, project: Project, env_name: str
 ) -> dict[str, Any]:
-    _compose_env(env_name)
-    envs.get_env(s, project, env_name)
+    _local_compose(s, project, env_name, "observability_setup")
     root = workspace.project_dir(project.slug)
     if not (root / "backend" / "app" / "core" / "metrics.py").is_file():
         raise SDLCError("the backend has no /metrics endpoint yet; rerun backend_generate first")
@@ -477,7 +484,7 @@ async def stack(
     action: str,
 ) -> dict[str, Any]:
     """Start (up) or stop (down) the observability or backup sidecar stack of an environment."""
-    _compose_env(env_name)
+    _local_compose(s, project, env_name, f"the {kind} stack")
     envs.render(s, vault, workspace, project, env_name)
     if kind == "observability" and action == "up":
         write_alertmanager_config(workspace, project, env_name)
@@ -1000,8 +1007,7 @@ def postmortem(s: Session, workspace: Workspace, project: Project, key: str) -> 
 def backup_schedule(
     s: Session, workspace: Workspace, project: Project, env_name: str, interval_hours: int, keep_days: int
 ) -> dict[str, Any]:
-    _compose_env(env_name)
-    envs.get_env(s, project, env_name)
+    _local_compose(s, project, env_name, "backup_schedule")
     if not 1 <= interval_hours <= 168 or not 1 <= keep_days <= 365:
         raise SDLCError("interval_hours is 1-168 and keep_days 1-365")
     script = (

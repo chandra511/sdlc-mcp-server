@@ -55,6 +55,7 @@ ignore = ["S603", "S101"]
 "src/sdlc_forge/services/ops.py" = ["E501"]  # embedded PromQL, compose and shell
 "src/sdlc_forge/services/handover.py" = ["E501"]  # embedded helper script and doc tables
 "src/sdlc_forge/services/governance.py" = ["E501"]  # control tables
+"src/sdlc_forge/services/k8s.py" = ["E501"]  # embedded manifests
 
 [tool.mypy]
 python_version = "3.11"
