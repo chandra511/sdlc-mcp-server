@@ -225,7 +225,7 @@ async def test_docs_stubs_and_tool_guards(app: App) -> None:
 
         for tool in ("quality_lint", "quality_typecheck", "sast_scan", "sbom_generate"):
             assert "install" in await fails(c, tool, project=slug), tool
-        assert "Phase 7" in await fails(c, "dast_scan", project=slug, url="http://127.0.0.1:1")
+        assert "max_minutes" in await fails(c, "dast_scan", project=slug, max_minutes=99)
         assert "S1" in await fails(c, "defect_create", project=slug, title="x", severity="S9")
         tools = {t.name for t in (await c.list_tools()).tools}
         assert {

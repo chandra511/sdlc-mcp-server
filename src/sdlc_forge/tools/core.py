@@ -273,3 +273,34 @@ def register(app: App) -> None:
                 p.unlink()
                 deleted += 1
         return {"status": "done", "deleted": deleted}
+
+    # ---- background jobs -----------------------------------------------------------------------
+    @ts.tool("core", title="Run a tool in the background")
+    async def job_start(tool_name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Start any enabled tool as a background job and return its job_id at once. Use it for work that can
+        take minutes (deploy, release_publish, backend_test, e2e_test, dast_scan, image_build, ...) so the
+        call does not time out. Arguments are validated as usual; confirmation tokens work the same way (a
+        job may finish with a confirmation_required result: show it to the user, then start it again with
+        the token). Poll with job_status."""
+        return await app.jobs.start(tool_name, arguments or {})
+
+    @ts.tool("core", title="Background job status", read_only=True)
+    async def job_status(job_id: str, wait_seconds: int = 0) -> dict[str, Any]:
+        """Status of a background job, with its result or error when finished. wait_seconds (max 120) waits
+        for it to finish first."""
+        job = await app.jobs.wait(job_id, float(max(0, min(wait_seconds, 120))))
+        return job.summary(include_result=True)
+
+    @ts.tool("core", title="List background jobs", read_only=True, idempotent=True)
+    def job_list(
+        status: Literal["running", "succeeded", "failed", "cancelled"] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Background jobs since the server started, newest first."""
+        jobs = [j for j in reversed(app.jobs.jobs.values()) if status is None or j.status == status]
+        return [j.summary() for j in jobs]
+
+    @ts.tool("core", title="Cancel a background job", destructive=True)
+    async def job_cancel(job_id: str) -> dict[str, Any]:
+        """Cancel a running job; commands it started are stopped (process tree killed). Work already done
+        (e.g. a half-finished deploy) is not undone: check the environment afterwards."""
+        return await app.jobs.cancel(job_id)

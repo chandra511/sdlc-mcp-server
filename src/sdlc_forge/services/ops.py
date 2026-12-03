@@ -8,11 +8,15 @@ release->maintenance gate can check them."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import math
+import re
 import time
+import urllib.error
 import urllib.parse
-from datetime import UTC, datetime
+import urllib.request
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +37,7 @@ from sdlc_forge.services.projects import ensure_ignored
 from sdlc_forge.services.testing import OPEN_DEFECT
 
 PROMETHEUS_IMAGE = "prom/prometheus:v2.55.1"
+ALERTMANAGER_IMAGE = "prom/alertmanager:v0.28.1"
 GRAFANA_IMAGE = "grafana/grafana:11.3.1"
 POSTGRES_IMAGE = "postgres:16-alpine"
 SEVERITIES = ("S1", "S2", "S3", "S4")
@@ -282,6 +287,7 @@ def observability_setup(
     prom = {
         "global": {"scrape_interval": "15s", "evaluation_interval": "15s"},
         "rule_files": ["/etc/prometheus/alerts.yml"],
+        "alerting": {"alertmanagers": [{"static_configs": [{"targets": ["alertmanager:9093"]}]}]},
         "scrape_configs": [
             {
                 "job_name": "backend",
@@ -349,6 +355,22 @@ def observability_setup(
                 "restart": "unless-stopped",
                 **hardening,
             },
+            "alertmanager": {
+                "image": ALERTMANAGER_IMAGE,
+                "command": [
+                    "--config.file=/etc/alertmanager/alertmanager.yml",
+                    "--storage.path=/alertmanager",
+                ],
+                # per environment: receivers differ, and secrets/ holds webhook URLs and SMTP passwords
+                "volumes": [
+                    "./observability/alertmanager/${ENVIRONMENT:?}:/etc/alertmanager:ro",
+                    "alertmanager-data:/alertmanager",
+                ],
+                "ports": ["127.0.0.1:${ALERTMANAGER_PORT:-9093}:9093"],
+                "networks": ["app"],
+                "restart": "unless-stopped",
+                **hardening,
+            },
             "grafana": {
                 "image": GRAFANA_IMAGE,
                 "environment": {
@@ -373,7 +395,7 @@ def observability_setup(
                 **hardening,
             },
         },
-        "volumes": {"prometheus-data": {}, "grafana-data": {}},
+        "volumes": {"prometheus-data": {}, "grafana-data": {}, "alertmanager-data": {}},
         # join the application's network so Prometheus can scrape backend:8000 directly
         "networks": {"app": {"external": True, "name": "${APP_NETWORK:?render the environment first}"}},
     }
@@ -392,13 +414,21 @@ def observability_setup(
         )
         created_secret = True
     prom_port, graf_port = _ports(env_name)
-    for key, value in (("PROMETHEUS_PORT", prom_port), ("GRAFANA_PORT", graf_port)):
+    am_port = prom_port + 100  # staging 9191, prod 9192
+    write_alertmanager_config(workspace, project, env_name)
+    written.append(workspace.relative(_am_dir(workspace, project, env_name) / "alertmanager.yml"))
+    for key, value in (
+        ("PROMETHEUS_PORT", prom_port),
+        ("GRAFANA_PORT", graf_port),
+        ("ALERTMANAGER_PORT", am_port),
+    ):
         if str((env.config or {}).get("values", {}).get(key) or "") != str(value):
             envs.config_set(s, project, env_name, key, str(value))
     data = load(workspace, project)
     data["observability"][env_name] = {
         "prometheus_url": f"http://127.0.0.1:{prom_port}",
         "grafana_url": f"http://127.0.0.1:{graf_port}",
+        "alertmanager_url": f"http://127.0.0.1:{am_port}",
         "configured_at": _now(),
         "slos": [x["name"] for x in slo_list],
     }
@@ -411,7 +441,8 @@ def observability_setup(
         if created_secret
         else "existing secret GRAFANA_ADMIN_PASSWORD",
         **data["observability"][env_name],
-        "next": "observability_up starts Prometheus and Grafana (anonymous users can view dashboards)",
+        "next": "observability_up starts Prometheus, Alertmanager and Grafana (anonymous users can view "
+        "dashboards); alert_receiver_add sends alerts to a webhook, Slack or e-mail",
     }
 
 
@@ -448,6 +479,9 @@ async def stack(
     """Start (up) or stop (down) the observability or backup sidecar stack of an environment."""
     _compose_env(env_name)
     envs.render(s, vault, workspace, project, env_name)
+    if kind == "observability" and action == "up":
+        write_alertmanager_config(workspace, project, env_name)
+        render_alert_secrets(s, vault, workspace, project, env_name)
     args = _obs_args(workspace, project, env_name, kind)
     extra = ["up", "-d", "--remove-orphans"] if action == "up" else ["down", "--remove-orphans"]
     res = await runner.run([*args, *extra], cwd=workspace.project_dir(project.slug), timeout=600)
@@ -467,6 +501,257 @@ async def stack(
         out.update(info)
         out["ready"] = await _wait_http(info.get("prometheus_url", "") + "/-/ready", 60)
     return out
+
+
+# ---- alert delivery (Alertmanager) -------------------------------------------------------------------------
+
+RECEIVER_KINDS = ("webhook", "slack", "email")
+_RECEIVER_NAME = re.compile(r"^[a-z][a-z0-9-]{1,30}$")
+
+
+def _am_dir(workspace: Workspace, project: Project, env_name: str) -> Path:
+    return workspace.project_path(project.slug, f"deploy/observability/alertmanager/{env_name}")
+
+
+def _secret_name(receiver: str, what: str) -> str:
+    return f"ALERT_{receiver.upper().replace('-', '_')}_{what}"
+
+
+def receivers(workspace: Workspace, project: Project, env_name: str) -> list[dict[str, Any]]:
+    found: list[dict[str, Any]] = load(workspace, project).get("alert_receivers", {}).get(env_name, [])
+    return found
+
+
+def alertmanager_config(rcv: list[dict[str, Any]]) -> dict[str, Any]:
+    secrets = "/etc/alertmanager/secrets"
+    receivers_out: list[dict[str, Any]] = [{"name": "default"}]
+    entry: dict[str, Any] = receivers_out[0]
+    for r in rcv:
+        if r["kind"] == "webhook":
+            entry.setdefault("webhook_configs", []).append(
+                {"url_file": f"{secrets}/{r['name']}.url", "send_resolved": True}
+            )
+        elif r["kind"] == "slack":
+            entry.setdefault("slack_configs", []).append(
+                {
+                    "api_url_file": f"{secrets}/{r['name']}.url",
+                    "channel": r["channel"],
+                    "send_resolved": True,
+                    "title": "[{{ .Status | toUpper }}] {{ .CommonLabels.alertname }}",
+                    "text": "{{ range .Alerts }}{{ .Annotations.summary }}\n{{ end }}",
+                }
+            )
+        else:
+            cfg: dict[str, Any] = {
+                "to": r["email_to"],
+                "from": r["email_from"],
+                "smarthost": r["smarthost"],
+                "send_resolved": True,
+                "require_tls": True,
+            }
+            if r.get("username"):
+                cfg["auth_username"] = r["username"]
+                cfg["auth_password_file"] = f"{secrets}/{r['name']}.password"
+            entry.setdefault("email_configs", []).append(cfg)
+    return {
+        "route": {
+            "receiver": "default",
+            "group_by": ["alertname", "slo"],
+            "group_wait": "10s",
+            "group_interval": "1m",
+            "repeat_interval": "4h",
+        },
+        "receivers": receivers_out,
+    }
+
+
+def write_alertmanager_config(workspace: Workspace, project: Project, env_name: str) -> Path:
+    path = _am_dir(workspace, project, env_name) / "alertmanager.yml"
+    doc = alertmanager_config(receivers(workspace, project, env_name))
+    workspace.write_text(
+        path,
+        "# Generated by SDLC Forge (observability_setup / alert_receiver_add). Secrets live in secrets/ "
+        "(git-ignored), rendered from the vault.\n" + yaml.safe_dump(doc, sort_keys=False, width=1000),
+    )
+    return path
+
+
+def render_alert_secrets(
+    s: Session, vault: Vault, workspace: Workspace, project: Project, env_name: str
+) -> int:
+    """Write receiver URLs and SMTP passwords from the vault into the git-ignored secrets/ folder."""
+    folder = _am_dir(workspace, project, env_name) / "secrets"
+    folder.mkdir(parents=True, exist_ok=True)
+    ensure_ignored(workspace.project_dir(project.slug))
+    stored = {x.name: x for x in envs._secrets(s, envs.get_env(s, project, env_name))}
+    count = 0
+    for r in receivers(workspace, project, env_name):
+        for what, suffix in (("URL", "url"), ("PASSWORD", "password")):
+            sec = stored.get(_secret_name(r["name"], what))
+            if sec is None:
+                continue
+            target = folder / f"{r['name']}.{suffix}"
+            target.write_text(vault.decrypt(sec.ciphertext), encoding="utf-8")
+            # readable by the unprivileged Alertmanager user in the container; the folder is git-ignored
+            target.chmod(0o644)
+            count += 1
+    return count
+
+
+def _check_http_url(url: str, label: str) -> str:
+    if not re.match(r"^https?://[^\s]+$", url or ""):
+        raise SDLCError(f"{label} must be an http(s) URL")
+    return url
+
+
+async def receiver_add(
+    s: Session,
+    vault: Vault,
+    workspace: Workspace,
+    runner: Runner,
+    project: Project,
+    env_name: str,
+    *,
+    name: str,
+    kind: str,
+    url: str | None,
+    channel: str | None,
+    email_to: str | None,
+    email_from: str | None,
+    smarthost: str | None,
+    username: str | None,
+    password: str | None,
+) -> dict[str, Any]:
+    _compose_env(env_name)
+    envs.get_env(s, project, env_name)
+    if kind not in RECEIVER_KINDS:
+        raise SDLCError(f"kind is one of {RECEIVER_KINDS}")
+    if not _RECEIVER_NAME.match(name):
+        raise SDLCError("receiver names are lower-case words with dashes, e.g. ops-slack")
+    rec: dict[str, Any] = {"name": name, "kind": kind, "added_at": _now()}
+    if kind in ("webhook", "slack"):
+        _check_http_url(url or "", "url")
+        envs.secret_put(s, vault, project, env_name, _secret_name(name, "URL"), url or "", "set")
+        if kind == "slack":
+            if not channel or not channel.startswith("#"):
+                raise SDLCError("a Slack receiver needs channel, e.g. #ops-alerts")
+            rec["channel"] = channel
+    else:
+        if not (email_to and email_from and smarthost) or ":" not in smarthost:
+            raise SDLCError("an e-mail receiver needs email_to, email_from and smarthost (host:port)")
+        rec.update(email_to=email_to, email_from=email_from, smarthost=smarthost)
+        if username:
+            if not password:
+                raise SDLCError("give the SMTP password with the username")
+            rec["username"] = username
+            envs.secret_put(s, vault, project, env_name, _secret_name(name, "PASSWORD"), password, "set")
+    data = load(workspace, project)
+    all_rcv = data.setdefault("alert_receivers", {})
+    all_rcv[env_name] = [r for r in all_rcv.get(env_name, []) if r["name"] != name] + [rec]
+    save(workspace, project, data)
+    write_alertmanager_config(workspace, project, env_name)
+    reloaded = await _reload_alertmanager(s, vault, workspace, project, env_name)
+    return {
+        "env": env_name,
+        "receiver": rec,
+        "receivers": [r["name"] for r in all_rcv[env_name]],
+        "reloaded": reloaded,
+        "next": "alert_test sends a test alert through it",
+    }
+
+
+async def receiver_remove(
+    s: Session, vault: Vault, workspace: Workspace, project: Project, env_name: str, name: str
+) -> dict[str, Any]:
+    data = load(workspace, project)
+    current = data.setdefault("alert_receivers", {}).get(env_name, [])
+    if not any(r["name"] == name for r in current):
+        raise SDLCError(f"no receiver {name!r} in {env_name}")
+    data["alert_receivers"][env_name] = [r for r in current if r["name"] != name]
+    save(workspace, project, data)
+    for what in ("URL", "PASSWORD"):
+        with contextlib.suppress(SDLCError):
+            envs.secret_delete(s, project, env_name, _secret_name(name, what))
+    for suffix in ("url", "password"):
+        (_am_dir(workspace, project, env_name) / "secrets" / f"{name}.{suffix}").unlink(missing_ok=True)
+    write_alertmanager_config(workspace, project, env_name)
+    return {
+        "env": env_name,
+        "removed": name,
+        "reloaded": await _reload_alertmanager(s, vault, workspace, project, env_name),
+    }
+
+
+def _am_url(workspace: Workspace, project: Project, env_name: str) -> str:
+    info = load(workspace, project)["observability"].get(env_name) or {}
+    if not info.get("alertmanager_url"):
+        raise SDLCError(f"no Alertmanager for {env_name}; rerun observability_setup and observability_up")
+    return str(info["alertmanager_url"])
+
+
+def _http(method: str, url: str, body: Any = None, timeout: float = 10) -> tuple[int, Any]:
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(  # noqa: S310 - local Alertmanager URL built by this module
+        url, data=data, method=method, headers={"Content-Type": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310
+            raw = r.read(500_000)
+            return r.status, json.loads(raw) if raw.strip() else None
+    except urllib.error.HTTPError as e:
+        return e.code, (e.read(2000) or b"").decode("utf-8", "replace")
+
+
+async def _reload_alertmanager(
+    s: Session, vault: Vault, workspace: Workspace, project: Project, env_name: str
+) -> bool:
+    """Push the new config into a running Alertmanager; False when it is not running (applied on next up)."""
+    try:
+        base = _am_url(workspace, project, env_name)
+    except SDLCError:
+        return False
+    render_alert_secrets(s, vault, workspace, project, env_name)
+    try:
+        status, _ = await asyncio.to_thread(_http, "POST", base + "/-/reload")
+    except OSError:
+        return False
+    return status == 200
+
+
+async def alert_test(workspace: Workspace, project: Project, env_name: str) -> dict[str, Any]:
+    """Fire a synthetic alert through Alertmanager and confirm it was accepted and routed."""
+    base = _am_url(workspace, project, env_name)
+    labels = {"alertname": "SDLCForgeTestAlert", "severity": "info", "env": env_name, "project": project.slug}
+    alert = {
+        "labels": labels,
+        "annotations": {"summary": f"Test alert from SDLC Forge for {project.name} {env_name}; ignore it."},
+        "startsAt": datetime.now(UTC).isoformat(),
+        "endsAt": (datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+    }
+    try:
+        status, body = await asyncio.to_thread(_http, "POST", base + "/api/v2/alerts", [alert])
+    except OSError as exc:
+        raise SDLCError(f"Alertmanager is not reachable at {base} ({exc}); run observability_up") from exc
+    if status != 200:
+        raise SDLCError(f"Alertmanager refused the test alert ({status}): {str(body)[:300]}")
+    found = False
+    for _ in range(10):
+        _, active = await asyncio.to_thread(
+            _http, "GET", base + "/api/v2/alerts?filter=alertname%3D%22SDLCForgeTestAlert%22"
+        )
+        if isinstance(active, list) and active:
+            found = True
+            break
+        await asyncio.sleep(1)
+    rcv = receivers(workspace, project, env_name)
+    return {
+        "env": env_name,
+        "accepted": True,
+        "active_in_alertmanager": found,
+        "routed_to": [f"{r['kind']}:{r['name']}" for r in rcv]
+        or ["(no receivers: add one with alert_receiver_add)"],
+        "note": "delivery is asynchronous (group_wait 10s); check the receiving channel",
+    }
 
 
 async def _wait_http(url: str, timeout: float) -> bool:

@@ -11,6 +11,7 @@ from sdlc_forge import SERVER_NAME, __version__
 from sdlc_forge.config import Settings
 from sdlc_forge.core.audit import AuditLog
 from sdlc_forge.core.confirm import ConfirmationRequest, ConfirmationService
+from sdlc_forge.core.jobs import JobManager
 from sdlc_forge.core.processes import ProcessManager
 from sdlc_forge.core.redact import Redactor
 from sdlc_forge.core.runner import Runner
@@ -47,6 +48,7 @@ class App:
     toolsets: ToolsetManager
     procs: ProcessManager
     vault: Vault
+    jobs: JobManager
 
     def confirm_gate(
         self,
@@ -90,7 +92,8 @@ def build_app(settings: Settings) -> App:
     toolsets = ToolsetManager(server)
     procs = ProcessManager(runner, settings.logs_dir)
     vault = Vault(settings.state_dir, redactor)
-    app = App(settings, workspace, redactor, db, audit, confirm, runner, server, toolsets, procs, vault)
+    jobs = JobManager(server, audit, redactor)
+    app = App(settings, workspace, redactor, db, audit, confirm, runner, server, toolsets, procs, vault, jobs)
 
     # Register modules. Each module adds its tools to toolsets; resources/prompts are always on.
     from sdlc_forge import prompts, resources

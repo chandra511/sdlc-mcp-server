@@ -15,7 +15,7 @@ from sdlc_forge.services.common import NotFoundError, to_dict
 
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 RANK = {s: i for i, s in enumerate(SEVERITIES)}
-SECURITY_CATEGORIES = {"sast", "dependencies", "secrets", "container", "headers"}
+SECURITY_CATEGORIES = {"sast", "dependencies", "secrets", "container", "headers", "dast"}
 
 
 def norm_severity(value: str | None) -> str:

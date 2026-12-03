@@ -100,6 +100,7 @@ def register(app: App) -> None:
             "require_dr_drill",
             "dr_drill_max_age_days",
             "require_handover",
+            "require_dast",
         ],
         value: str,
         reason: str,
@@ -122,7 +123,8 @@ def register(app: App) -> None:
 
     @ts.tool("governance", title="Compliance readiness checklist")
     def compliance_checklist(
-        project: str, framework: Literal["gdpr", "soc2-lite", "iso27001-lite"] = "soc2-lite"
+        project: str,
+        framework: Literal["gdpr", "soc2-lite", "iso27001-lite", "asvs-l1", "asvs-l2"] = "soc2-lite",
     ) -> dict[str, Any]:
         """Evaluate engineering controls for GDPR, SOC 2 or ISO 27001 against the recorded evidence (auth,
         password hashing, access control, secrets, scans, SBOM, tests, change management, monitoring,

@@ -261,6 +261,7 @@ GATES: dict[tuple[str, str], list[Rule]] = {
             ev.uat_approved,
         ),
         Rule("release-documented", "The release has a changelog and release notes", ev.release_documented),
+        Rule("dast-clean", "A DAST scan found no open high-risk issues", ev.dast_clean),
     ],
     ("release", "maintenance"): [
         Rule(

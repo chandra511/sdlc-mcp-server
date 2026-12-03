@@ -586,7 +586,7 @@ def _decorator(ep: ApiEndpoint, extra: str) -> str:
 def build_router(routes: EntityRoutes) -> str:
     ent = routes.entity
     n = ent.name
-    id_t = id_py(ent.id_type)
+    id_t = "uuid.UUID" if ent.id_type == "uuid" else "IntId"
     uses_auth = any(ep.auth_required and not ep.roles for _, ep in routes.all())
     needs_depends = any(ep.auth_required or ep.roles for _, ep in routes.all())
     uses_roles = any(ep.roles for _, ep in routes.all())
@@ -635,6 +635,7 @@ def build_router(routes: EntityRoutes) -> str:
         lines += ["", ""]
     deps = (
         ["DbSession"]
+        + (["IntId"] if ent.id_type != "uuid" and (routes.get or routes.update or routes.delete) else [])
         + (["Page"] if routes.list else [])
         + (["get_current_user"] if uses_auth else [])
         + (["require_roles"] if uses_roles else [])

@@ -130,6 +130,12 @@ async def test_generate_backend_from_design(app: App) -> None:
         assert "password" not in read_part
         router = (root / "app/api/v1/products.py").read_text()
         assert "dependencies=[Depends(require_roles('staff'))]" in router
+        # integer ids are bounded to PostgreSQL INTEGER (a huge id is a 422, not a 500); uuid ids stay uuid
+        assert "def get_product(product_id: IntId," in router
+        assert "IntId" in router.split("from app.api.deps import")[1].split("\n")[0]
+        deps = (root / "app/api/deps.py").read_text()
+        assert "IntId = Annotated[int, Path(ge=1, le=2_147_483_647)]" in deps
+        assert "tag_id: uuid.UUID" in (root / "app/api/v1/tags.py").read_text()
         assert (
             "operation_id='list_products'" in router
             and "get_current_user"

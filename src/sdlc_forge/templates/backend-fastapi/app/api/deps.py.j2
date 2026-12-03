@@ -7,13 +7,15 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any
 
-from fastapi import Depends, HTTPException, Query, status
+from fastapi import Depends, HTTPException, Path, Query, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 
 DbSession = Annotated[Session, Depends(get_db)]
+# Integer primary keys are PostgreSQL INTEGER: larger ids are a 422, not a database overflow (500).
+IntId = Annotated[int, Path(ge=1, le=2_147_483_647)]
 _bearer = HTTPBearer(auto_error=False)
 
 

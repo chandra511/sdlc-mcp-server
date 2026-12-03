@@ -4,9 +4,9 @@ An MCP server that runs the software delivery lifecycle (requirements, design, b
 database, testing, security, CI/CD, environments, deployment, release and handover) as tools an AI
 client can call. See [PLAN.md](PLAN.md) for the full design and roadmap.
 
-**Status: Phases 0-8 done** (213 tools across 21 toolsets): a project can go from inception to the
-maintenance phase with every gate checked against recorded evidence. Phase 9 (other deploy providers,
-DAST, more stacks) is next.
+**Status: Phases 0-8 done, Phase 9 (hardening) in progress** (222 tools across 21 toolsets): a project
+can go from inception to the maintenance phase with every gate checked against recorded evidence. Still
+open from Phase 9: other deploy providers (ssh-vm, Kubernetes), tracker sync, and more stack packs.
 
 ## What Phase 0 provides (foundation)
 
@@ -195,7 +195,7 @@ Accepting a risk or marking a false positive (`finding_triage`) needs a written 
   `SDLC_SLOW_TESTS=1 pytest -k quality_pipeline_end_to_end` (about 2 minutes).
 
 **Not yet:**
-- **DAST:** an OWASP ZAP scan needs Docker (Phase 7).
+- **DAST:** added in Phase 9 (`dast_scan`).
 - **Frontend SAST:** the frontend has ESLint and a strict CSP, but no dedicated security plugin.
 - **Container scanning:** needs trivy installed.
 - **Load testing:** the load test runs from one machine. Use it against staging for realistic numbers.
@@ -314,7 +314,6 @@ backup to restore if the schema changed.
 - **Deploy strategies:** the compose provider recreates containers, with a few seconds of downtime. Blue-green
   and canary need a load balancer (Kubernetes/Helm provider, Phase 9).
 - **Other providers:** `ssh-vm` and `k8s` deploys aren't implemented.
-- **DAST:** the OWASP ZAP scan isn't wired in yet.
 
 ## What Phase 8 provides (operations, docs, handover, governance)
 
@@ -398,11 +397,81 @@ a root cause and actions. `postmortem_generate` writes a blameless postmortem.
 - **Repeatable:** run the drill with `SDLC_SLOW_TESTS=1 pytest -k dr_drill` (Docker required).
 
 **Not yet:**
-- **Alert delivery:** alerts show in Prometheus, but no Alertmanager or receivers (e-mail, Slack) are set
-  up.
+- **Alert delivery:** added in Phase 9 (Alertmanager and receivers).
 - **Off-site backups:** backups stay on the host. Copying them off-site (S3 and similar) is up to you.
 - **Uptime probes:** monitoring for `ssh-vm` and `k8s` environments, and blackbox uptime probes, arrive
   with those providers.
+
+## What Phase 9 provides so far (hardening)
+
+| Toolset | New tools |
+|---|---|
+| `core` | `job_start`, `job_status`, `job_list`, `job_cancel` |
+| `security` | `dast_scan` (replaces the stub), `owasp_asvs_checklist` |
+| `ops` | `alert_receiver_add`, `alert_receiver_list`, `alert_receiver_remove`, `alert_test` |
+
+**Background jobs:** `job_start(tool_name, arguments)` runs any enabled tool as a background task and
+returns at once, so long work (deploy, `release_publish`, test runs, DAST) doesn't hit a client timeout.
+- **Same rules:** arguments are validated as for a normal call, confirmation tokens work the same way, and
+  every job is audited with the actor `background-job`.
+- **Following a job:** `job_status` can wait up to 120 s.
+- **Cancelling:** `job_cancel` stops the job and kills the commands it started.
+- **Lifetime:** jobs live in memory, so a server restart forgets them.
+
+**DAST:** `dast_scan` runs OWASP ZAP in a container on the environment's own network.
+- **Modes:**
+  - `baseline` spiders the web app and reports passive issues.
+  - `api` imports the backend's OpenAPI document and sends active attack payloads. It's refused on
+    protected environments.
+- **Findings:** recorded per mode and environment, so a re-scan closes what was fixed. ZAP's own "out of
+  date" notice is ignored.
+- **Gate:** staging -> release gets a `dast-clean` rule (no open high-risk DAST findings). A project can
+  turn it off with `policy_set require_dast false`, which needs confirmation.
+
+**OWASP ASVS:** `owasp_asvs_checklist(level=1|2)` scores ASVS 4.0 controls from recorded evidence and
+writes `docs/compliance/asvs-l<level>.md`. The same frameworks are available through
+`compliance_checklist`. Evidence includes:
+- Argon2 password hashing, lockout, the token refresh flow, access control on writes
+- schema validation, central error handling, structured logs
+- dependency and container scans, SBOM, security headers, the Dockerfile check, DAST
+- the threat model, monitoring and backups
+
+**Alert delivery:** monitoring now includes Alertmanager.
+- **Wiring:** Prometheus forwards its alerts to it; each environment has its own config.
+- **Receivers:** `alert_receiver_add` adds a webhook, Slack or e-mail receiver. Webhook URLs and SMTP
+  passwords are stored encrypted in the vault, rendered into a git-ignored `secrets/` folder that
+  Alertmanager reads with `url_file` and `password_file`, and never returned.
+- **Testing:** `alert_test` fires a labelled test alert and confirms Alertmanager accepted it.
+
+**Generated-app hardening** (found by the first DAST run on the Bakery sample):
+- **Security headers:** nginx drops server-level `add_header` in any `location` that sets its own
+  `Cache-Control`, so `/` and `/assets/` were served without them. Every such location now repeats them.
+  Also added: Permissions-Policy, COOP/COEP/CORP, and CSP `form-action` / `object-src`.
+- **Integer ids:** they're bounded to PostgreSQL `INTEGER` (`IntId`), so a huge id returns 422 instead of
+  a 500.
+
+**Delivery safety:**
+- **No stale images:** deploying the current version refuses to reuse images if that component's source
+  changed since they were built. Promotions (exact image ids) and rollbacks (older versions) are
+  unaffected.
+- **Version bumps:** `version_bump` moves past an unreleased current version instead of proposing it
+  again.
+- **Git hygiene:** DAST reports and Alertmanager secrets are git-ignored, and both are kept out of the
+  handover zip.
+
+**Verified on Docker with the Bakery sample:**
+- **DAST:** baseline and API scans ran as background jobs. The first scan found missing headers and a
+  500 on a huge id. After the fixes were deployed as 0.2.2, both scans came back clean and the earlier
+  findings were marked fixed.
+- **Alerts:** the stale-image guard refused to redeploy changed code under 0.2.1. A test alert and a real
+  `BackendDown` (the prod backend stopped for about 80 s) both reached a webhook receiver.
+- **ASVS:** L1 and L2 checklists ran against the sample.
+
+**Not yet (rest of Phase 9):**
+- **Deploy providers:** `ssh-vm` (compose over SSH) and Kubernetes/Helm deploys with provider contract
+  tests.
+- **Integrations and stacks:** GitHub Issues / Jira sync, a second stack pack (Django or Next.js), and a
+  guide for extension authors.
 
 ### Resources and prompts
 Resources: `sdlc://server/info`, `sdlc://standards`, `sdlc://standards/{topic}` (definition-of-done,

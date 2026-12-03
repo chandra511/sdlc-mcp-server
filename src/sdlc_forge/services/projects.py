@@ -87,6 +87,8 @@ coverage/
 *.dump
 site/
 handover/*.zip
+deploy/observability/alertmanager/*/secrets/
+.sdlc/reports/dast/
 # OS / editors
 .DS_Store
 Thumbs.db
@@ -94,7 +96,16 @@ Thumbs.db
 .vscode/
 """
 
-SENSITIVE_IGNORES = (".sdlc/backups/", ".sdlc/exports/", ".sdlc/docs/", "*.dump", "site/", "handover/*.zip")
+SENSITIVE_IGNORES = (
+    ".sdlc/backups/",
+    ".sdlc/exports/",
+    ".sdlc/docs/",
+    "*.dump",
+    "site/",
+    "handover/*.zip",
+    "deploy/observability/alertmanager/*/secrets/",
+    ".sdlc/reports/dast/",
+)
 
 
 def ensure_ignored(root: Path) -> list[str]:

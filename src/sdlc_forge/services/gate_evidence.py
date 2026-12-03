@@ -27,6 +27,7 @@ PROJECT_POLICY_DEFAULTS: dict[str, Any] = {
     "require_dr_drill": True,
     "dr_drill_max_age_days": 30,
     "require_handover": True,
+    "require_dast": True,
 }
 
 
@@ -319,6 +320,15 @@ def release_documented(s: Session, p: Project) -> tuple[bool, Any]:
 
 
 # ---- release -> maintenance -------------------------------------------------------------------------
+
+
+def dast_clean(s: Session, p: Project) -> tuple[bool, Any]:
+    if not project_policy(p)["require_dast"]:
+        return True, {"detail": "not required by the project policy"}
+    ok, evidence = _security_clean(s, p, "dast", "high")
+    if evidence.get("detail") == "never run":
+        evidence["detail"] = "no DAST scan yet (dast_scan against staging)"
+    return ok, evidence
 
 
 def released_and_live(s: Session, p: Project) -> tuple[bool, Any]:

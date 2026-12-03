@@ -46,7 +46,13 @@ async def _image_id(runner: Runner, workspace: Workspace, project: Project, imag
 
 
 async def ensure_images(
-    s: Session, workspace: Workspace, runner: Runner, project: Project, version: str
+    s: Session,
+    workspace: Workspace,
+    runner: Runner,
+    project: Project,
+    version: str,
+    *,
+    check_source: bool = True,
 ) -> dict[str, Any]:
     """Reuse the recorded build of each component for this version if its image still exists; else build."""
     images: dict[str, Any] = {}
@@ -63,6 +69,24 @@ async def ensure_images(
             .limit(1)
         )
         image_id = await _image_id(runner, workspace, project, build.image) if build else None
+        if (
+            check_source
+            and build is not None
+            and image_id is not None
+            and version == project.version
+            and build.commit_sha
+        ):
+            # Build once per version: if this version's source changed since its images were built, reusing
+            # them would deploy stale code, and rebuilding under the same tag would change what an
+            # environment already running this version restarts into. Ask for a new version instead.
+            root = workspace.project_dir(project.slug)
+            built = await containers.source_tree(runner, root, build.commit_sha, comp)
+            head = await containers.source_tree(runner, root, "HEAD", comp)
+            if built and head and built != head:
+                raise SDLCError(
+                    f"{comp} changed since {version} was built (commit {build.commit_sha[:8]}); bump the "
+                    "version (version_bump), commit, then deploy the new version"
+                )
         if build is None or image_id is None or (build.image_id and image_id != build.image_id):
             res = await containers.image_build(
                 s, workspace, runner, project, component=comp, version=version, registry="local"
@@ -153,7 +177,8 @@ async def deploy(
             note=f"{strategy} requested; the compose provider recreates containers "
             "(short downtime) and relies on automatic rollback",
         )
-    images = await ensure_images(s, workspace, runner, project, version)
+    # promotions deploy the exact image ids the source environment tested, whatever HEAD is now
+    images = await ensure_images(s, workspace, runner, project, version, check_source=not expected_images)
     dep.images = images
     _step(
         dep,

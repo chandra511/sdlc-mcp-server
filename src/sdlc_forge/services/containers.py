@@ -646,6 +646,14 @@ async def _commit_sha(runner: Runner, root: Path) -> str | None:
     return res.stdout.strip() if res.ok else None
 
 
+async def source_tree(runner: Runner, root: Path, rev: str, component: str) -> str | None:
+    """Git tree id of a component folder at a revision: equal ids mean identical source."""
+    if not (root / ".git").exists():
+        return None
+    res = await runner.run(["git", "rev-parse", f"{rev}:{component}"], cwd=root, timeout=30)
+    return res.stdout.strip() if res.ok else None
+
+
 async def image_build(
     s: Session,
     workspace: Workspace,

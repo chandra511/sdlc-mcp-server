@@ -51,6 +51,61 @@ def register(app: App) -> None:
         up, and firing alerts, from the environment's Prometheus."""
         return ops.metrics_snapshot(app.workspace, _p(project, archived=True), env, window)
 
+    # ---- alert delivery ---------------------------------------------------------------------------
+    @ts.tool("ops", title="Add an alert receiver")
+    async def alert_receiver_add(
+        project: str,
+        name: str,
+        kind: Literal["webhook", "slack", "email"],
+        env: str = "prod",
+        url: str | None = None,
+        channel: str | None = None,
+        email_to: str | None = None,
+        email_from: str | None = None,
+        smarthost: str | None = None,
+        username: str | None = None,
+        password: str | None = None,
+    ) -> dict[str, Any]:
+        """Send an environment's alerts somewhere people see them: a webhook (url), Slack (incoming-webhook
+        url + #channel) or e-mail (email_to, email_from, smarthost host:port, optional username/password).
+        URLs and passwords are stored encrypted like secrets and never returned. Reloads a running
+        Alertmanager. Only add destinations the user gave you."""
+        with app.db.session() as s:
+            return await ops.receiver_add(
+                s,
+                vault,
+                app.workspace,
+                app.runner,
+                get_project(s, project),
+                env,
+                name=name,
+                kind=kind,
+                url=url,
+                channel=channel,
+                email_to=email_to,
+                email_from=email_from,
+                smarthost=smarthost,
+                username=username,
+                password=password,
+            )
+
+    @ts.tool("ops", title="List alert receivers", read_only=True, idempotent=True)
+    def alert_receiver_list(project: str, env: str = "prod") -> list[dict[str, Any]]:
+        """Where an environment's alerts go (kinds, channels, addresses; never URLs or passwords)."""
+        return ops.receivers(app.workspace, _p(project, archived=True), env)
+
+    @ts.tool("ops", title="Remove an alert receiver", destructive=True)
+    async def alert_receiver_remove(project: str, name: str, env: str = "prod") -> dict[str, Any]:
+        """Stop sending alerts to a receiver and delete its stored URL or password."""
+        with app.db.session() as s:
+            return await ops.receiver_remove(s, vault, app.workspace, get_project(s, project), env, name)
+
+    @ts.tool("ops", title="Send a test alert", open_world=True)
+    async def alert_test(project: str, env: str = "prod") -> dict[str, Any]:
+        """Fire a clearly labelled test alert through the environment's Alertmanager to check delivery to the
+        configured receivers."""
+        return await ops.alert_test(app.workspace, _p(project, archived=True), env)
+
     # ---- SLOs -----------------------------------------------------------------------------------------
     @ts.tool("ops", title="Define an SLO", idempotent=True)
     def slo_define(

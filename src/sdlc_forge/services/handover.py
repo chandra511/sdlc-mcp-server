@@ -468,8 +468,8 @@ def handover_package(
     # compose files, monitoring config, Helm chart and env examples; _copy drops rendered env files (secrets)
     deploy_dir = root / "deploy"
     for f in sorted(deploy_dir.rglob("*")) if deploy_dir.is_dir() else []:
-        if f.is_file():
-            rel_name = f.relative_to(root).as_posix()
+        rel_name = f.relative_to(root).as_posix()
+        if f.is_file() and "/secrets/" not in f"/{rel_name}":  # rendered receiver secrets
             take(rel_name, rel_name)
     ctx = context(s, workspace, project)
     defects = [

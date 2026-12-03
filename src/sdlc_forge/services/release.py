@@ -121,6 +121,9 @@ async def version_bump(
         reason = f"auto: {kind} ({len(commits)} commit(s) since {tag or 'the first commit'})"
     base = tag.lstrip("v") if tag else project.version
     new = bump(base, kind) if tag else (project.version if kind == "auto" and not tag else bump(base, kind))
+    if tag and parse(new) <= parse(project.version):
+        # the current version is already ahead of the last tag (e.g. built but never released): move past it
+        new = bump(project.version, kind)
     old = project.version
     project.version = new
     workspace.write_text(workspace.project_path(project.slug, "VERSION"), new + "\n")

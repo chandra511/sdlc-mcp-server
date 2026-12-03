@@ -1,11 +1,11 @@
-"""Security toolset (Phase 2 part): STRIDE threat modelling. Scanners arrive in Phase 5."""
+"""Security toolset: STRIDE threat modelling, scanners, SBOM, headers and DAST."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
 
 from sdlc_forge.core.errors import SDLCError
-from sdlc_forge.services import threats
+from sdlc_forge.services import dast, threats
 from sdlc_forge.services.common import get_project
 
 if TYPE_CHECKING:
@@ -159,11 +159,40 @@ def register_scans(app: App) -> None:
                 s, app.workspace, app.runner, get_project(s, project), image=image, threshold=threshold
             )
 
-    @ts.tool("security", title="Dynamic scan (DAST)", read_only=True)
-    def dast_scan(project: str, url: str) -> dict[str, Any]:
-        """OWASP ZAP baseline scan of a running staging environment."""
-        _ = (project, url)
-        raise SDLCError(
-            "ZAP runs in a Docker container, which arrives with environments and deployment "
-            "(Phase 7). For now use security_headers_check and smoke_test against the running app."
-        )
+    @ts.tool("security", title="OWASP ASVS checklist")
+    def owasp_asvs_checklist(project: str, level: Literal[1, 2] = 1) -> dict[str, Any]:
+        """Score the app against OWASP ASVS 4.0 level 1 or 2 controls from recorded evidence (code, scans,
+        DAST, threat model, monitoring) and write docs/compliance/asvs-l<level>.md. Manual items need a
+        reviewer."""
+        from sdlc_forge.services import governance
+
+        with app.db.session() as s:
+            return governance.compliance_checklist(
+                s, app.workspace, get_project(s, project), f"asvs-l{level}"
+            )
+
+    @ts.tool("security", title="Dynamic scan (DAST)", open_world=True)
+    async def dast_scan(
+        project: str,
+        env: str = "staging",
+        mode: Literal["baseline", "api"] = "baseline",
+        max_minutes: int = 3,
+    ) -> dict[str, Any]:
+        """OWASP ZAP scan of a running compose environment, from a container on the environment's own network.
+        baseline: spider the app and report passive issues (headers, cookies, information leaks; no attacks).
+        api: import the backend's OpenAPI document and run active attacks against every operation; refused on
+        protected environments. Findings are recorded and feed the staging -> release gate. Takes minutes:
+        consider job_start."""
+        if not 1 <= max_minutes <= 30:
+            raise SDLCError("max_minutes is 1-30")
+        with app.db.session() as s:
+            return await dast.scan(
+                s,
+                app.vault,
+                app.workspace,
+                app.runner,
+                get_project(s, project),
+                env,
+                mode=mode,
+                max_minutes=max_minutes,
+            )

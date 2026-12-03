@@ -24,7 +24,7 @@ from sdlc_forge.services import ops
 from sdlc_forge.services.projects import ensure_ignored
 
 SEVERITY_ORDER = ("low", "medium", "high", "critical")
-FRAMEWORKS = ("gdpr", "soc2-lite", "iso27001-lite")
+FRAMEWORKS = ("gdpr", "soc2-lite", "iso27001-lite", "asvs-l1", "asvs-l2")
 PERSONAL = re.compile(
     r"(^|_)(email|e_mail|first_name|last_name|full_name|name|phone|mobile|address|street|city|postcode|zip|"
     r"birth|dob|ssn|passport|national_id|ip_address|location|gender)($|_)"
@@ -96,6 +96,7 @@ def policy_get(project: Project) -> dict[str, Any]:
             "require_dr_drill": "a successful disaster-recovery drill required to enter maintenance",
             "dr_drill_max_age_days": "how recent that drill must be",
             "require_handover": "a complete handover package required to enter maintenance",
+            "require_dast": "a DAST scan with no open high-risk issues required to enter release",
         },
     }
 
@@ -356,6 +357,63 @@ def c_erasure(s: Session, w: Workspace, p: Project) -> tuple[str, str]:
     )
 
 
+def _scan_clean(category: str, threshold: str, label: str, tool_hint: str) -> Check:
+    def check(s: Session, w: Workspace, p: Project) -> tuple[str, str]:
+        run = fnd.latest_scan(s, p, category)
+        if run is None:
+            return "fail", f"{label} has never run ({tool_hint})"
+        blocking = fnd.open_findings(s, p, category, threshold)
+        if blocking:
+            return "fail", f"{len(blocking)} open {label} finding(s) at {threshold} or above"
+        return "pass", f"{label} clean at {threshold} (last run {run.created_at:%Y-%m-%d})"
+
+    return check
+
+
+def _code_has(rel: str, needle: str, ok_text: str, fail_text: str) -> Check:
+    def check(s: Session, w: Workspace, p: Project) -> tuple[str, str]:
+        return ("pass", ok_text) if _file_contains(w, p, rel, needle) else ("fail", fail_text)
+
+    return check
+
+
+c_dast = _scan_clean("dast", "high", "the DAST scan", "dast_scan")
+c_dast_medium = _scan_clean("dast", "medium", "the DAST scan", "dast_scan")
+c_headers_scan = _scan_clean("headers", "medium", "the security headers check", "security_headers_check")
+c_container = _scan_clean("container", "high", "the container image scan", "container_scan")
+c_dockerfile = _scan_clean("dockerfile", "high", "the Dockerfile check", "dockerfile_check")
+c_lockout = _code_has(
+    "backend/app/api/v1/auth.py",
+    "is_locked",
+    "repeated failed logins lock the account",
+    "no login throttling or lockout found",
+)
+c_session = _code_has(
+    "backend/app/api/v1/auth.py",
+    "refresh_token",
+    "short-lived access tokens with refresh tokens",
+    "no token refresh flow found",
+)
+c_validation = _code_has(
+    "backend/app/api/router.py",
+    "include_router",
+    "requests are validated by Pydantic schemas generated from the design",
+    "no generated API with schema validation",
+)
+c_errors = _code_has(
+    "backend/app/core/errors.py",
+    "exception_handler",
+    "central error handlers return problem details without stack traces",
+    "no central error handling found",
+)
+c_logging = _code_has(
+    "backend/app/core/logging.py",
+    "request_id",
+    "structured JSON logs with request ids",
+    "no structured request logging found",
+)
+
+
 def _manual(text: str) -> Check:
     def check(s: Session, w: Workspace, p: Project) -> tuple[str, str]:
         return "manual", text
@@ -364,6 +422,34 @@ def _manual(text: str) -> Check:
 
 
 CONTROLS: dict[str, list[tuple[str, str, Check]]] = {
+    "asvs-l1": [
+        ("V1.1", "Secure development lifecycle: threat model", c_threat_model),
+        ("V2.1", "Password security: stored with an approved slow hash", c_password_hashing),
+        ("V2.2", "General authenticator security: brute-force protection", c_lockout),
+        ("V3.2", "Session binding: short-lived tokens, refresh", c_session),
+        ("V4.1", "Access control enforced on the server for every write", c_rbac),
+        ("V5.1", "Input validation on every request", c_validation),
+        ("V7.1", "Log content: structured, with request ids, no secrets", c_logging),
+        ("V7.4", "Error handling: no stack traces or internals to users", c_errors),
+        ("V8.3", "Sensitive private data identified", c_data_inventory),
+        (
+            "V9.1",
+            "TLS for all client connectivity",
+            _manual("terminate TLS at the ingress; HSTS is sent outside dev"),
+        ),
+        ("V10.3", "Application integrity: dependencies free of known vulnerabilities", c_vulnerability_mgmt),
+        ("V14.2", "Dependency inventory (SBOM)", c_sbom),
+        ("V14.4", "HTTP security headers", c_headers_scan),
+        ("V14.1", "Build and deploy: hardened container definitions", c_dockerfile),
+        ("V2.5", "Credential recovery is secure", _manual("review the password reset flow if one is added")),
+        (
+            "V11.1",
+            "Business logic: limits and anti-automation",
+            _manual("decide rate limits per business flow"),
+        ),
+        ("V12.1", "File upload limits and types", _manual("not generated; review any upload endpoint")),
+        ("V13.1", "Web service security: dynamic scan", c_dast),
+    ],
     "gdpr": [
         ("Art. 5 / 30", "Records of processing: what personal data, why, how long", c_data_inventory),
         ("Art. 17", "Right to erasure: personal data can be deleted", c_erasure),
@@ -426,6 +512,20 @@ CONTROLS: dict[str, list[tuple[str, str, Check]]] = {
         ("A.6.3", "Security awareness training", _manual("record training of the team")),
     ],
 }
+
+CONTROLS["asvs-l2"] = [
+    *CONTROLS["asvs-l1"],
+    ("V1.14", "Configuration architecture: container images scanned", c_container),
+    ("V6.4", "Secret management: secrets in a vault, never in code", c_secrets),
+    ("V7.2", "Log processing: monitored with alerting", c_monitoring),
+    ("V13.2", "RESTful web services: no medium-risk DAST findings", c_dast_medium),
+    ("V8.1", "Data protection: backups restore", c_dr),
+    (
+        "V1.5",
+        "Input and output architecture reviewed",
+        _manual("review the trust boundaries in the threat model"),
+    ),
+]
 
 
 def compliance_checklist(
