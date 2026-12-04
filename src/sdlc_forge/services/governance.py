@@ -20,7 +20,7 @@ from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import ApiEndpoint, AuditEvent, DataEntity, Project, Release, Threat
 from sdlc_forge.services import findings as fnd
 from sdlc_forge.services import gate_evidence as ev
-from sdlc_forge.services import ops
+from sdlc_forge.services import ops, packs
 from sdlc_forge.services.projects import ensure_ignored
 
 SEVERITY_ORDER = ("low", "medium", "high", "critical")
@@ -167,17 +167,23 @@ def _file_contains(workspace: Workspace, project: Project, rel: str, needle: str
     return path.is_file() and needle in path.read_text(encoding="utf-8", errors="replace")
 
 
+def _marker(p: Project, control: str) -> tuple[str, str]:
+    """The file and marker the project's backend pack uses for a control (see packs.base.BackendPack)."""
+    m = packs.backend_pack(p).governance[control]
+    return m.path, m.needle
+
+
 def c_authentication(s: Session, w: Workspace, p: Project) -> tuple[str, str]:
-    ok = (w.project_dir(p.slug) / "backend/app/api/v1/auth.py").is_file()
+    rel, needle = _marker(p, "authentication")
     return (
-        ("pass", "JWT sign-in with refresh tokens and lockout (backend/app/api/v1/auth.py)")
-        if ok
+        ("pass", f"JWT sign-in with refresh tokens and lockout ({rel})")
+        if _file_contains(w, p, rel, needle)
         else ("fail", "no authentication module; run backend_add_auth")
     )
 
 
 def c_password_hashing(s: Session, w: Workspace, p: Project) -> tuple[str, str]:
-    ok = _file_contains(w, p, "backend/app/core/passwords.py", "argon2")
+    ok = _file_contains(w, p, *_marker(p, "passwords"))
     return ("pass", "Argon2id password hashing") if ok else ("fail", "no Argon2 password hashing found")
 
 
@@ -197,7 +203,7 @@ def c_rbac(s: Session, w: Workspace, p: Project) -> tuple[str, str]:
 
 
 def c_security_headers(s: Session, w: Workspace, p: Project) -> tuple[str, str]:
-    ok = _file_contains(w, p, "backend/app/main.py", "Strict-Transport-Security")
+    ok = _file_contains(w, p, *_marker(p, "headers"))
     return (
         ("pass", "nosniff, frame denial, no-referrer and HSTS headers")
         if ok
@@ -370,9 +376,9 @@ def _scan_clean(category: str, threshold: str, label: str, tool_hint: str) -> Ch
     return check
 
 
-def _code_has(rel: str, needle: str, ok_text: str, fail_text: str) -> Check:
+def _code_has(control: str, ok_text: str, fail_text: str) -> Check:
     def check(s: Session, w: Workspace, p: Project) -> tuple[str, str]:
-        return ("pass", ok_text) if _file_contains(w, p, rel, needle) else ("fail", fail_text)
+        return ("pass", ok_text) if _file_contains(w, p, *_marker(p, control)) else ("fail", fail_text)
 
     return check
 
@@ -383,32 +389,27 @@ c_headers_scan = _scan_clean("headers", "medium", "the security headers check", 
 c_container = _scan_clean("container", "high", "the container image scan", "container_scan")
 c_dockerfile = _scan_clean("dockerfile", "high", "the Dockerfile check", "dockerfile_check")
 c_lockout = _code_has(
-    "backend/app/api/v1/auth.py",
-    "is_locked",
+    "lockout",
     "repeated failed logins lock the account",
     "no login throttling or lockout found",
 )
 c_session = _code_has(
-    "backend/app/api/v1/auth.py",
-    "refresh_token",
+    "refresh",
     "short-lived access tokens with refresh tokens",
     "no token refresh flow found",
 )
 c_validation = _code_has(
-    "backend/app/api/router.py",
-    "include_router",
-    "requests are validated by Pydantic schemas generated from the design",
+    "validation",
+    "requests are validated by schemas generated from the design",
     "no generated API with schema validation",
 )
 c_errors = _code_has(
-    "backend/app/core/errors.py",
-    "exception_handler",
+    "errors",
     "central error handlers return problem details without stack traces",
     "no central error handling found",
 )
 c_logging = _code_has(
-    "backend/app/core/logging.py",
-    "request_id",
+    "logging",
     "structured JSON logs with request ids",
     "no structured request logging found",
 )

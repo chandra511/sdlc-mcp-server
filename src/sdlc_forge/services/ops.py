@@ -30,7 +30,7 @@ from sdlc_forge.core.templates import render as render_template
 from sdlc_forge.core.vault import Vault
 from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import Defect, Finding, Incident, Project
-from sdlc_forge.services import containers
+from sdlc_forge.services import containers, packs
 from sdlc_forge.services import environments as envs
 from sdlc_forge.services.common import get_by_key, next_key, to_dict
 from sdlc_forge.services.projects import ensure_ignored
@@ -1165,7 +1165,15 @@ async def dr_drill(
             }
         )
         ver = await docker(
-            "exec", name, "psql", "-U", user, "-d", user, "-tAc", "select version_num from alembic_version"
+            "exec",
+            name,
+            "psql",
+            "-U",
+            user,
+            "-d",
+            user,
+            "-tAc",
+            packs.backend_pack(project).schema_version_sql,
         )
         counts = await docker("exec", name, "psql", "-U", user, "-d", user, "-tAc", _COUNT_SQL)
         restored = _parse_counts(counts.stdout)

@@ -1,4 +1,5 @@
-"""Database operations for the generated backend, run through its own virtualenv and Alembic."""
+"""Database operations for the generated backend, run through its own virtualenv and the migration tool of
+its backend pack (Alembic for FastAPI, Django migrations for Django)."""
 
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ from sdlc_forge.core.runner import Runner
 from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import Environment, Project
 from sdlc_forge.services import backend as be
-from sdlc_forge.services import migration_review
+from sdlc_forge.services.packs import Command
 
 _READONLY_SQL = re.compile(r"^\s*(select|with|explain|show|pragma\s+table_info|values)\b", re.I)
 
@@ -64,38 +65,35 @@ def _sqlite_path(url: str, backend: Path) -> Path | None:
     return (backend / raw).resolve() if not p.is_absolute() else p
 
 
-async def _alembic(
+async def _run(
     workspace: Workspace,
     runner: Runner,
     project: Project,
-    url: str,
-    *args: str,
+    cmd: Command,
+    *,
     timeout: float = 300,
     confirmed: bool = False,
 ) -> Any:
     py = be._require_venv(workspace, project)
     return await runner.run(
-        [str(py), "-m", "alembic", "-x", f"url={url}", *args],
+        [str(py), *cmd.args],
         cwd=be.backend_dir(workspace, project),
         timeout=timeout,
         confirmed=confirmed,
+        env=cmd.env or None,
     )
 
 
 def versions_dir(workspace: Workspace, project: Project) -> Path:
-    return be.backend_dir(workspace, project) / "migrations" / "versions"
+    return be.pack(project).migrations_dir(be.backend_dir(workspace, project))
 
 
 def _migration_files(workspace: Workspace, project: Project) -> list[Path]:
-    d = versions_dir(workspace, project)
-    return sorted(d.glob("*.py")) if d.is_dir() else []
+    return be.pack(project).migration_files(be.backend_dir(workspace, project))
 
 
-def _revision_of(path: Path) -> str | None:
-    m = re.search(
-        r"^revision(?:\s*:\s*str)?\s*=\s*['\"]([^'\"]+)['\"]", path.read_text(encoding="utf-8"), re.M
-    )
-    return m.group(1) if m else None
+def _revision_of(project: Project, path: Path) -> str | None:
+    return be.pack(project).revision_of(path)
 
 
 async def migration_create(
@@ -105,20 +103,24 @@ async def migration_create(
     if not re.fullmatch(r"[\w ,.:()'-]{3,120}", message):
         raise SDLCError("message must be 3-120 plain characters")
     url = database_url(s, workspace, project, "dev")
+    pack = be.pack(project)
     before = {p.name for p in _migration_files(workspace, project)}
-    if autogenerate:
-        up = await _alembic(workspace, runner, project, url, "upgrade", "head")
+    prepare = pack.mig_prepare_autogenerate(url) if autogenerate else None
+    if prepare is not None:
+        up = await _run(workspace, runner, project, prepare)
         if not up.ok:
             return {"ok": False, "step": "bring dev database to head before autogenerate", **be._brief(up)}
-    args = ["revision", "-m", message] + (["--autogenerate"] if autogenerate else [])
-    res = await _alembic(workspace, runner, project, url, *args)
+    res = await _run(workspace, runner, project, pack.mig_create(url, message, autogenerate))
     if not res.ok:
-        return {"ok": False, "step": "alembic revision", **be._brief(res)}
+        return {"ok": False, "step": "create migration", **be._brief(res)}
     created = [p for p in _migration_files(workspace, project) if p.name not in before]
     if not created:
-        return {"ok": False, "error": "alembic did not create a file", **be._brief(res)}
+        if pack.no_changes(res.stdout + res.stderr):
+            note = "No model changes detected; no migration was written."
+            return {"ok": True, "created": None, "note": note}
+        return {"ok": False, "error": "the migration tool did not create a file", **be._brief(res)}
     path = created[0]
-    review = migration_review.review_file(path)
+    review = pack.review_file(path)
     if autogenerate and review["operations"] == 0:
         path.unlink()
         return {"ok": True, "created": None, "note": "No model changes detected; no migration was written."}
@@ -136,37 +138,40 @@ def migration_review_tool(workspace: Workspace, project: Project, which: str) ->
     if not files:
         raise SDLCError("no migrations yet")
     if which == "all":
-        reviews = [migration_review.review_file(p) for p in files]
+        reviews = [be.pack(project).review_file(p) for p in files]
         return {"migrations": reviews, "destructive": [r["file"] for r in reviews if r["destructive"]]}
     if which == "latest":
         target = max(files, key=lambda p: p.stat().st_mtime)
     else:
         matches = [
-            p for p in files if _revision_of(p) == which or p.name == which or p.name.startswith(which)
+            p
+            for p in files
+            if _revision_of(project, p) == which or p.name == which or p.name.startswith(which)
         ]
         if not matches:
             raise SDLCError(f"no migration matching {which!r}")
         target = matches[0]
-    return migration_review.review_file(target)
+    return be.pack(project).review_file(target)
 
 
 async def status(
     s: Session, workspace: Workspace, runner: Runner, project: Project, env_name: str
 ) -> dict[str, Any]:
     url = database_url(s, workspace, project, env_name)
-    cur = await _alembic(workspace, runner, project, url, "current")
-    heads = await _alembic(workspace, runner, project, url, "heads")
-    rev = re.findall(r"^([0-9a-f]{6,}|\w+_\w+)\b", cur.stdout, re.M)
-    head_revs = re.findall(r"^([0-9a-f]{6,}|\w+_\w+)\b", heads.stdout, re.M)
+    pack = be.pack(project)
+    results = [await _run(workspace, runner, project, cmd) for cmd in pack.mig_status(url)]
+    ok = all(r.ok for r in results)
+    current, head_revs = pack.parse_status([r.stdout for r in results]) if ok else (None, [])
     files = _migration_files(workspace, project)
+    failed = next((r for r in results if not r.ok), None)
     return {
         "env": env_name,
-        "ok": cur.ok and heads.ok,
-        "current": rev[0] if rev else None,
+        "ok": ok,
+        "current": current,
         "heads": head_revs,
-        "up_to_date": bool(rev) and set(rev) == set(head_revs),
-        "migrations": [{"file": p.name, "revision": _revision_of(p)} for p in files],
-        **({} if cur.ok else {"error": be._brief(cur)}),
+        "up_to_date": bool(current) and {current} == set(head_revs),
+        "migrations": [{"file": p.name, "revision": _revision_of(project, p)} for p in files],
+        **({} if failed is None else {"error": be._brief(failed)}),
     }
 
 
@@ -185,7 +190,7 @@ async def migrate(
     sqlite_file = _sqlite_path(url, be.backend_dir(workspace, project))
     if sqlite_file is not None and sqlite_file.exists():
         backup = backup_sqlite(workspace, project, env_name, sqlite_file)
-    res = await _alembic(workspace, runner, project, url, "upgrade", target, timeout=900)
+    res = await _run(workspace, runner, project, be.pack(project).mig_upgrade(url, target), timeout=900)
     out = {"ok": res.ok, "env": env_name, "target": target, "backup": backup, **be._brief(res)}
     if res.ok:
         out["status"] = await status(s, workspace, runner, project, env_name)
@@ -200,7 +205,12 @@ async def downgrade(
     sqlite_file = _sqlite_path(url, be.backend_dir(workspace, project))
     if sqlite_file is not None and sqlite_file.exists():
         backup = backup_sqlite(workspace, project, env_name, sqlite_file)
-    res = await _alembic(workspace, runner, project, url, "downgrade", target, timeout=900, confirmed=True)
+    pack = be.pack(project)
+    current = None
+    if re.fullmatch(r"-\d+", target):  # relative targets are resolved from the current revision
+        current = (await status(s, workspace, runner, project, env_name)).get("current")
+    cmd = pack.mig_downgrade(url, target, be.backend_dir(workspace, project), current)
+    res = await _run(workspace, runner, project, cmd, timeout=900, confirmed=True)
     out = {"ok": res.ok, "env": env_name, "target": target, "backup": backup, **be._brief(res)}
     if res.ok:
         out["status"] = await status(s, workspace, runner, project, env_name)
@@ -208,21 +218,9 @@ async def downgrade(
 
 
 def pending_reviews(workspace: Workspace, project: Project, current: str | None) -> list[dict[str, Any]]:
-    """Reviews of migrations newer than ``current`` (by file order; a linear history is assumed)."""
-    files = _migration_files(workspace, project)
-    revs = [_revision_of(p) for p in files]
-    graph = {}
-    for p in files:
-        text = p.read_text(encoding="utf-8")
-        m = re.search(r"^down_revision(?:\s*:\s*[\w |\[\],]+)?\s*=\s*['\"]?([^'\"\n]+)['\"]?", text, re.M)
-        graph[_revision_of(p)] = (m.group(1).strip() if m else None, p)
-    applied: set[str] = set()
-    node = current
-    while node and node in graph:
-        applied.add(node)
-        parent = graph[node][0]
-        node = None if parent in (None, "None") else parent
-    return [migration_review.review_file(graph[r][1]) for r in revs if r and r not in applied]
+    """Reviews of migrations not applied yet when the database is at ``current``."""
+    pack = be.pack(project)
+    return [pack.review_file(p) for p in pack.pending(be.backend_dir(workspace, project), current)]
 
 
 async def seed(
@@ -241,33 +239,6 @@ async def seed(
     return {"ok": res.ok, **be._brief(res)}
 
 
-QUERY_SCRIPT = '''\
-"""Run one read-only query and print JSON. Generated by SDLC Forge."""
-import json
-import sys
-
-from sqlalchemy import create_engine, text
-
-url, sql, limit = sys.argv[1], sys.argv[2], int(sys.argv[3])
-engine = create_engine(url)
-with engine.connect() as conn:
-    trans = conn.begin()
-    try:
-        if conn.dialect.name == "postgresql":
-            conn.execute(text("SET TRANSACTION READ ONLY"))
-        elif conn.dialect.name == "sqlite":
-            conn.exec_driver_sql("PRAGMA query_only = ON")
-        result = conn.execute(text(sql))
-        cols = list(result.keys()) if result.returns_rows else []
-        rows = [list(r) for r in result.fetchmany(limit + 1)] if result.returns_rows else []
-    finally:
-        trans.rollback()
-        if conn.dialect.name == "sqlite":
-            conn.exec_driver_sql("PRAGMA query_only = OFF")
-print(json.dumps({"columns": cols, "rows": rows[:limit], "truncated": len(rows) > limit}, default=str))
-'''
-
-
 async def query(
     s: Session, workspace: Workspace, runner: Runner, project: Project, *, env_name: str, sql: str, limit: int
 ) -> dict[str, Any]:
@@ -280,7 +251,7 @@ async def query(
     url = database_url(s, workspace, project, env_name)
     py = be._require_venv(workspace, project)
     script = workspace.project_path(project.slug, ".sdlc/scripts/db_query.py")
-    workspace.write_text(script, QUERY_SCRIPT)
+    workspace.write_text(script, be.pack(project).query_script)
     res = await runner.run(
         [str(py), str(script), url, sql.strip().rstrip(";"), str(max(1, min(limit, 500)))],
         cwd=be.backend_dir(workspace, project),

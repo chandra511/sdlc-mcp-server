@@ -890,8 +890,30 @@ _COMPARABLE = {"string", "text", "integer", "bigint", "boolean", "enum", "email"
 _UPDATABLE = {"string", "text", "integer", "bigint", "boolean", "enum"}
 
 
+@dataclass(frozen=True)
+class TestFlavor:
+    """How a pack's generated API tests import and type the test client and database fixtures (the test
+    bodies are shared: client.get/post/patch/put/delete(url, json=, params=, headers=))."""
+
+    __test__ = False  # not a pytest test class
+
+    imports: builtins.list[str]
+    client_type: str
+    db_type: str
+
+
+FASTAPI_TESTS = TestFlavor(
+    imports=["from fastapi.testclient import TestClient", "from sqlalchemy.orm import Session"],
+    client_type="TestClient",
+    db_type="Session",
+)
+
+
 def build_entity_tests(
-    routes: EntityRoutes, by_name: dict[str, DataEntity], user_roles_default: str | None
+    routes: EntityRoutes,
+    by_name: dict[str, DataEntity],
+    user_roles_default: str | None,
+    flavor: TestFlavor = FASTAPI_TESTS,
 ) -> str:
     ent = routes.entity
     fn = datamodel.snake(ent.name)
@@ -907,7 +929,7 @@ def build_entity_tests(
         return "auth_headers" if ep.auth_required else "{}"
 
     needs_headers_for = any(ep.roles for _, ep in routes.all())
-    fixtures = "client: TestClient, db: Session, auth_headers: dict[str, str]" + (
+    fixtures = f"client: {flavor.client_type}, db: {flavor.db_type}, auth_headers: dict[str, str]" + (
         ", headers_for: Callable[..., dict[str, str]]" if needs_headers_for else ""
     )
     out = [
@@ -916,10 +938,12 @@ def build_entity_tests(
         "",
         "from collections.abc import Callable  # noqa: F401",
         "",
-        "from fastapi.testclient import TestClient",
-        "from sqlalchemy.orm import Session",
-        "",
-        f"from tests.factories import make_{fn}, {fn}_payload",
+        *[i for i in flavor.imports if not i.startswith("from tests")],
+        *([""] if any(not i.startswith("from tests") for i in flavor.imports) else []),
+        *sorted(
+            [f"from tests.factories import make_{fn}, {fn}_payload"]
+            + [i for i in flavor.imports if i.startswith("from tests")]
+        ),
         "",
     ]
 

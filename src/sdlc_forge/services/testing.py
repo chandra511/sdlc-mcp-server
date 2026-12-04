@@ -527,9 +527,7 @@ def acceptance_stubs(s: Session, workspace: Workspace, project: Project, story_k
         "Created by SDLC Forge from the story's Gherkin criteria; implement each test, then remove the skip.",
         '"""',
         "",
-        "import pytest",
-        "from fastapi.testclient import TestClient",
-        "from sqlalchemy.orm import Session",
+        *be.pack(project).acceptance_imports,
         "",
     ]
     for i, crit in enumerate(st.acceptance_criteria, 1):
@@ -537,7 +535,7 @@ def acceptance_stubs(s: Session, workspace: Workspace, project: Project, story_k
             "",
             f'@pytest.mark.skip(reason="TODO: implement acceptance test for {st.key} criterion {i}")',
             f"def test_{name}_criterion_{i}(",
-            "    client: TestClient, db: Session, auth_headers: dict[str, str]",
+            f"    {be.pack(project).acceptance_fixtures}",
             ") -> None:",
             f'    """{crit.replace(chr(34) * 3, "")}"""',
             "    raise NotImplementedError",

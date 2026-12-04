@@ -68,8 +68,24 @@ def _pack_files() -> list[tuple[str, str]]:
     return out
 
 
+def _js_args(args: list[str]) -> str:
+    """A JS array literal of process arguments; "{port}" placeholders refer to the script's `port`."""
+    out = []
+    for arg in args:
+        if arg == "{port}":
+            out.append("port")
+        elif "{port}" in arg:
+            out.append("`" + arg.replace("{port}", "${port}") + "`")
+        else:
+            out.append(json.dumps(arg))
+    return "[" + ", ".join(out) + "]"
+
+
 def _context(project: Project) -> dict[str, Any]:
+    e2e = be.pack(project).e2e_commands()
     return {
+        "e2e_migrate": _js_args(e2e["migrate"]),
+        "e2e_serve": _js_args(e2e["serve"]),
         "name": project.name,
         "slug": project.slug,
         "version": project.version,

@@ -1,4 +1,5 @@
-"""Backend toolset: FastAPI scaffold, code generation from the design, auth, install, test, run."""
+"""Backend toolset: scaffold (FastAPI or Django stack pack), code generation from the design, auth,
+install, test, run."""
 
 from __future__ import annotations
 
@@ -24,9 +25,10 @@ def register(app: App) -> None:
         dry_run: bool = False,
         force: bool = False,
     ) -> dict[str, Any]:
-        """Create backend/: a FastAPI + SQLAlchemy 2.0 + Alembic app with settings from env, JSON logs with
-        request ids, security headers, error handlers (no stack traces), /healthz and /readyz, a generic
-        repository and service layer, pytest fixtures (SQLite in memory, or TEST_DATABASE_URL), a
+        """Create backend/ with the project's stack pack (the preset's backend framework): FastAPI +
+        SQLAlchemy 2.0 + Alembic, or Django + DRF + Django migrations. Either way: settings from env, JSON
+        logs with request ids, security headers, error handlers (no stack traces), /healthz and /readyz, a
+        generic repository and service layer, pytest fixtures (SQLite in memory, or TEST_DATABASE_URL), a
         migration-vs-model test, a non-root multi-stage Dockerfile and backend/.env for development. With
         postgresql, also deploy/compose.dev.yaml for a local database. If entities exist, generates their
         code too."""
@@ -115,8 +117,8 @@ def register(app: App) -> None:
 
     @ts.tool("backend", title="Start the backend dev server")
     def backend_run(project: str, port: int = 8000) -> dict[str, Any]:
-        """Start uvicorn on 127.0.0.1:<port> in the background with the dev settings from backend/.env, and
-        wait for /healthz. Stop it with backend_stop."""
+        """Start the dev server (uvicorn, or Django runserver) on 127.0.0.1:<port> in the background with
+        the dev settings from backend/.env, and wait for /healthz. Stop it with backend_stop."""
         with app.db.session() as s:
             p = get_project(s, project)
         return svc.run(app.workspace, app.procs, p, port=port)

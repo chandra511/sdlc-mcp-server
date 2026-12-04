@@ -207,3 +207,159 @@ def review_source(source: str, filename: str = "<migration>") -> dict[str, Any]:
 
 def review_file(path: Path) -> dict[str, Any]:
     return review_source(path.read_text(encoding="utf-8"), path.name)
+
+
+# ---- Django migrations ------------------------------------------------------------------------------------
+
+_DJANGO_RULES: dict[str, tuple[str, str, str]] = {
+    # operation -> (severity, rule, fix); messages are built per call
+    "DeleteModel": (
+        "error",
+        "drop-table",
+        "Back up first; prefer archiving, and delete the model in a later release once nothing uses it.",
+    ),
+    "RemoveField": (
+        "error",
+        "drop-column",
+        "Expand/contract: stop using the field in one release, remove it in the next, after a backup.",
+    ),
+    "AlterField": (
+        "warning",
+        "alter-field",
+        "Check existing data fits the new type/nullability; on large tables this can lock writes.",
+    ),
+    "RenameField": (
+        "warning",
+        "rename-column",
+        "Add the new field, write both, migrate readers, then remove the old one.",
+    ),
+    "RenameModel": (
+        "warning",
+        "rename-table",
+        "Deploy code that works with both names, or use a view during the switch.",
+    ),
+    "AlterModelTable": (
+        "warning",
+        "rename-table",
+        "Deploy code that works with both names, or use a view during the switch.",
+    ),
+    "RunSQL": ("info", "raw-sql", "Make sure it is idempotent and reversible (reverse_sql)."),
+    "RunPython": ("info", "raw-code", "Make sure it is idempotent and reversible (reverse_code)."),
+    "AddIndex": (
+        "info",
+        "create-index",
+        "On a big PostgreSQL table use AddIndexConcurrently in a non-atomic migration.",
+    ),
+    "RemoveIndex": ("info", "drop-index", "Check nothing relies on it (query performance)."),
+    "RemoveConstraint": ("info", "drop-constraint", "Check nothing relies on it (uniqueness)."),
+}
+
+
+def _django_ops(tree: ast.Module) -> list[ast.Call]:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name == "Migration":
+            for stmt in node.body:
+                if (
+                    isinstance(stmt, ast.Assign)
+                    and any(isinstance(t, ast.Name) and t.id == "operations" for t in stmt.targets)
+                    and isinstance(stmt.value, ast.List | ast.Tuple)
+                ):
+                    return [e for e in stmt.value.elts if isinstance(e, ast.Call)]
+    return []
+
+
+def _op_name(call: ast.Call) -> str:
+    f = call.func
+    return f.attr if isinstance(f, ast.Attribute) else f.id if isinstance(f, ast.Name) else ""
+
+
+def review_django_source(source: str, filename: str = "<migration>") -> dict[str, Any]:
+    """Static safety review of a Django migration (``operations = [migrations.X(...), ...]``)."""
+    tree = ast.parse(source, filename)
+    ops = _django_ops(tree)
+    findings: list[dict[str, Any]] = []
+    irreversible = False
+    # tables created by this migration are empty, so adding NOT NULL fields to them is safe
+    created = {str(_const(_kw(c, "name")) or _arg(c, 0)).lower() for c in ops if _op_name(c) == "CreateModel"}
+    for call in ops:
+        name = _op_name(call)
+        model = _const(_kw(call, "model_name")) or _const(_kw(call, "name")) or _arg(call, 0)
+        field = _const(_kw(call, "name")) if _kw(call, "model_name") is not None else None
+        target = f"{model}.{field}" if field else str(model)
+        if name == "AddField":
+            fld = _kw(call, "field")
+            if _const(_kw(call, "preserve_default")) is False:
+                findings.append(
+                    {
+                        "severity": "warning",
+                        "rule": "one-off-default",
+                        "line": call.lineno,
+                        "message": f"adds {target} with a one-off default for existing rows",
+                        "fix": "Check the default is right for every existing row.",
+                    }
+                )
+            elif (
+                isinstance(fld, ast.Call)
+                and str(model).lower() not in created
+                and _const(_kw(fld, "null")) is not True
+                and _kw(fld, "default") is None
+            ):
+                findings.append(
+                    {
+                        "severity": "error",
+                        "rule": "add-not-null-without-default",
+                        "line": call.lineno,
+                        "message": f"adds NOT NULL field {target} without a default; "
+                        "fails if the table has rows",
+                        "fix": "Add it nullable, backfill, then make it NOT NULL; or give it a default.",
+                    }
+                )
+            continue
+        if name in ("RunPython", "RunSQL"):
+            reverse = _kw(call, "reverse_code" if name == "RunPython" else "reverse_sql")
+            if reverse is None and len(call.args) < 2:
+                irreversible = True
+        rule = _DJANGO_RULES.get(name)
+        if rule is None:
+            continue
+        sev, rule_id, fix = rule
+        verb = {
+            "DeleteModel": f"deletes model {model} and all its data",
+            "RemoveField": f"removes field {target}; its data is lost",
+            "AlterField": f"alters field {target}; may change its type or nullability",
+            "RenameField": f"renames field {model}.{_const(_kw(call, 'old_name'))}; "
+            "the running app version breaks",
+            "RenameModel": f"renames model {_const(_kw(call, 'old_name'))}; the running app version breaks",
+            "AlterModelTable": f"renames the table of {model}; the running app version breaks",
+            "RunSQL": "runs raw SQL; review it by hand",
+            "RunPython": "runs Python code; review it by hand",
+            "AddIndex": f"creates an index on {model}; on a large PostgreSQL table this locks writes",
+            "RemoveIndex": f"drops an index on {model}",
+            "RemoveConstraint": f"drops a constraint on {model}",
+        }[name]
+        findings.append({"severity": sev, "rule": rule_id, "line": call.lineno, "message": verb, "fix": fix})
+    if irreversible:
+        findings.append(
+            {
+                "severity": "warning",
+                "rule": "no-downgrade",
+                "line": 0,
+                "message": "RunPython/RunSQL without a reverse; this migration cannot be rolled back",
+                "fix": "Pass reverse_code / reverse_sql (migrations.RunPython.noop if nothing to undo).",
+            }
+        )
+    counts = {sev: sum(1 for f in findings if f["severity"] == sev) for sev in ("error", "warning", "info")}
+    stem = filename.rsplit("/", 1)[-1].removesuffix(".py")
+    return {
+        "file": filename,
+        "revision": stem,
+        "safe": counts["error"] == 0,
+        "destructive": counts["error"] > 0,
+        "counts": counts,
+        "operations": len(ops),
+        "findings": findings,
+    }
+
+
+def review_django_file(path: Path) -> dict[str, Any]:
+    return review_django_source(path.read_text(encoding="utf-8"), path.name)

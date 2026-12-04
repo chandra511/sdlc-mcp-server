@@ -18,6 +18,7 @@ from sdlc_forge.core.runner import Runner
 from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import Build, Project
 from sdlc_forge.services import findings as fnd
+from sdlc_forge.services import packs
 from sdlc_forge.services.common import to_dict
 
 COMPONENTS = ("backend", "frontend")
@@ -222,7 +223,7 @@ def _compose_base(project: Project, found: list[str]) -> dict[str, Any]:
     services["migrate"] = {
         "image": image.replace("COMPONENT", "backend"),
         "build": {"context": "../backend"},
-        "command": ["alembic", "upgrade", "head"],
+        "command": packs.backend_pack(project).container_migrate,
         "environment": backend_env,
         "depends_on": {"db": {"condition": "service_healthy"}},
         "restart": "no",
@@ -481,7 +482,7 @@ spec:
       containers:
         - name: migrate
           image: "{{ .Values.backend.image.repository }}:{{ .Values.backend.image.tag | default .Chart.AppVersion }}"
-          command: ["alembic", "upgrade", "head"]
+          command: MIGRATE_COMMAND
           envFrom: [{secretRef: {name: {{ .Values.existingSecret }}}}]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
 """
@@ -598,7 +599,9 @@ def helm_generate(workspace: Workspace, project: Project, *, host: str) -> dict[
             + "---\n"
             + HELM_SERVICE.replace("COMP", "backend").replace("PORT", "8000")
         ),
-        f"{base}/templates/migrate-job.yaml": HELM_MIGRATE,
+        f"{base}/templates/migrate-job.yaml": HELM_MIGRATE.replace(
+            "MIGRATE_COMMAND", json.dumps(packs.backend_pack(project).container_migrate)
+        ),
         f"{base}/templates/scaling.yaml": HELM_HPA_PDB,
         f"{base}/templates/ingress.yaml": HELM_INGRESS.replace(
             "FRONT", "frontend" if "frontend" in found else "backend"

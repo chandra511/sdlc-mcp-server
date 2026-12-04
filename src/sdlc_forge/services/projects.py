@@ -59,6 +59,31 @@ STACK_PRESETS: dict[str, dict[str, Any]] = {
         "database": {"engine": "postgresql"},
         "status": "planned (Phase 3)",
     },
+    "django-react-postgres": {
+        "description": "Django 5 + Django REST framework + PostgreSQL backend (Django migrations), "
+        "React + Vite + TypeScript frontend",
+        "backend": {
+            "framework": "django",
+            "language": "python",
+            "orm": "django",
+            "migrations": "django",
+        },
+        "frontend": {"framework": "react", "bundler": "vite", "language": "typescript"},
+        "database": {"engine": "postgresql"},
+        "status": "available (stack pack: django)",
+    },
+    "django-postgres-api": {
+        "description": "API-only: Django 5 + Django REST framework + PostgreSQL (Django migrations)",
+        "backend": {
+            "framework": "django",
+            "language": "python",
+            "orm": "django",
+            "migrations": "django",
+        },
+        "frontend": None,
+        "database": {"engine": "postgresql"},
+        "status": "available (stack pack: django)",
+    },
 }
 DEFAULT_PRESET = "fastapi-react-postgres"
 

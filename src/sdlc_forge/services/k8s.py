@@ -18,7 +18,7 @@ from typing import Any
 import yaml
 
 from sdlc_forge.core.errors import SDLCError
-from sdlc_forge.services import containers
+from sdlc_forge.services import containers, packs
 from sdlc_forge.services import environments as envs
 from sdlc_forge.services.providers import Provider
 
@@ -214,7 +214,7 @@ def manifests(
                                 "name": "migrate",
                                 "image": image.replace("COMPONENT", "backend"),
                                 "imagePullPolicy": "IfNotPresent",
-                                "command": ["alembic", "upgrade", "head"],
+                                "command": packs.backend_pack(project).container_migrate,
                                 "envFrom": env_from,
                                 "securityContext": _hardened(10001),
                                 "volumeMounts": tmp_mount,
