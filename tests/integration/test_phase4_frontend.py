@@ -104,6 +104,20 @@ async def test_frontend_generated_from_design(app: App) -> None:
         assert product["ops"]["create"]["roles"] == ["staff"]
         tag = next(e for e in meta["entities"] if e["name"] == "Tag")
         assert tag["idType"] == "uuid" and tag["route"] == "/tags"
+        links = next(f for f in tag["createFields"] if f["name"] == "product_ids")
+        assert links == {
+            "name": "product_ids",
+            "label": "Products",
+            "type": "references",
+            "required": False,
+            "nullable": False,
+            "reference": {"entity": "Product"},
+        }
+        assert "product_ids" in {f["name"] for f in tag["updateFields"]}
+        assert "product_ids" not in {f["name"] for f in tag["listFields"]}
+        tag_create = types.split("export interface TagCreate {")[1].split("}")[0]
+        assert "product_ids?: Array<number>;" in tag_create
+        assert "product_ids: Array<number>;" in types.split("export interface TagRead {")[1].split("}")[0]
 
         config = json.loads((root / "src/app.config.json").read_text())
         assert [f["name"] for f in config["registerFields"]] == ["email", "password", "full_name"]

@@ -6,6 +6,7 @@ from __future__ import annotations
 import builtins
 import keyword
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -314,9 +315,24 @@ def build_model(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
             rel_lines.append(
                 f"    {r['name']}: Mapped[list[{tgt.name}]] = relationship(secondary={assoc_table(ent, r)!r})"
             )
+    m2m = datamodel.m2m_relations(ent, by_name)
     if rel_lines:
         lines.append("")
         lines += rel_lines
+    if m2m:
+        # The API takes and returns linked records as id lists (<relation>_ids); the service resolves them.
+        pairs = ", ".join(f"{datamodel.m2m_ids_field(r)!r}: {r['name']!r}" for r in m2m)
+        lines += ["", f"    __many_to_many__: ClassVar[dict[str, str]] = {{{pairs}}}"]
+        for r in m2m:
+            id_t = id_py(by_name[r["target"]].id_type)
+            if id_t.startswith("uuid."):
+                uses["uuid"] = True
+            lines += [
+                "",
+                "    @property",
+                f"    def {datamodel.m2m_ids_field(r)}(self) -> list[{id_t}]:",
+                f"        return [item.id for item in self.{r['name']}]",
+            ]
     targets.discard(ent.name)
 
     head = [HEADER, "from __future__ import annotations", ""]
@@ -329,10 +345,12 @@ def build_model(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
     if uses["decimal"]:
         std.append("from decimal import Decimal")
     typing = ["TYPE_CHECKING"] if targets else []
+    if m2m:
+        typing.append("ClassVar")
     if uses["any"]:
         typing.append("Any")
     if typing:
-        std.append(f"from typing import {', '.join(sorted(typing))}")
+        std.append(f"from typing import {', '.join(sorted(typing, key=lambda n: (not n.isupper(), n)))}")
     if std:
         head += [*std, ""]
     if sa_imports:
@@ -455,6 +473,16 @@ def build_schema(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
         create.append("    password: str = Field(min_length=8, max_length=128)")
         update.append("    password: str | None = Field(default=None, min_length=8, max_length=128)")
     read = [field_line(c, optional=False, read=True) for c in visible]
+    for r in datamodel.m2m_relations(ent, by_name):
+        ids_field = datamodel.m2m_ids_field(r)
+        item = id_py(by_name[r["target"]].id_type)
+        if item.startswith("uuid."):
+            needs.add("uuid")
+        needs.add("field")
+        desc = f"Ids of the linked {r['target']} records"
+        create.append(f"    {ids_field}: list[{item}] = Field(default_factory=list, description={desc!r})")
+        update.append(f"    {ids_field}: list[{item}] | None = Field(default=None, description={desc!r})")
+        read.append(f"    {ids_field}: list[{item}] = Field(description={desc!r})")
     # Pydantic requires fields without defaults before fields with defaults only in dataclasses, not BaseModel.
 
     imports = [HEADER, "from __future__ import annotations", ""]
@@ -565,79 +593,159 @@ def build_service(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# ---- record ownership -------------------------------------------------------------------
+
+OWNER_NAMES = ("owner", "user", "created_by", "author", "customer")
+
+
+def owner_relation(ent: DataEntity, by_name: dict[str, DataEntity]) -> dict[str, Any] | None:
+    """The many_to_one reference to User that makes a user the owner of a record (None if there is none).
+    With several, a relation named owner/user/created_by/author/customer wins, else the first."""
+    if ent.name == "User" or "User" not in by_name:
+        return None
+    refs = [r for r in ent.relations if r["kind"] == "many_to_one" and r["target"] == "User"]
+    return next((r for name in OWNER_NAMES for r in refs if r["name"] == name), refs[0] if refs else None)
+
+
+def owner_bypass_roles(entities: list[DataEntity], endpoints: list[ApiEndpoint]) -> list[str]:
+    """Roles that see every record: 'admin' and any role the API design grants extra rights to (a role
+    named on an endpoint), except the default role new users get."""
+    user = next((e for e in entities if e.name == "User"), None)
+    role = next((f for f in user.fields if f["name"] == "role"), None) if user else None
+    if role is None:
+        return []
+    values = list(role.get("enum_values") or [])
+    default = role.get("default") or (values[0] if values else None)
+    elevated = {"admin"} | {r for ep in endpoints for r in ep.roles}
+    return [v for v in values if v in elevated and v != default]
+
+
+def ownership_rules(
+    entities: list[DataEntity], endpoints: list[ApiEndpoint]
+) -> dict[str, tuple[str, list[str]]]:
+    """entity name -> (owner column, roles that bypass the rule)."""
+    by_name = {e.name: e for e in entities}
+    bypass = owner_bypass_roles(entities, endpoints)
+    out: dict[str, tuple[str, list[str]]] = {}
+    for e in entities:
+        rel = owner_relation(e, by_name)
+        if rel is not None:
+            out[e.name] = (f"{rel['name']}_id", bypass)
+    return out
+
+
+def build_ownership(rules: dict[str, tuple[str, list[str]]]) -> str:
+    lines = [
+        HEADER,
+        '"""Record ownership (the IDOR mitigation from the threat model). For an entity listed here, a signed-in',
+        "user only lists, reads, changes and deletes records whose owner column is their own id; other records",
+        "answer 404, like missing ones. Users with a bypass role see and change every record. To change the rule",
+        'for one entity, override ownership() in its service (app/services/<entity>.py)."""',
+        "",
+        "from __future__ import annotations",
+        "",
+        "from dataclasses import dataclass, field",
+        "",
+        "",
+        "@dataclass(frozen=True)",
+        "class OwnerRule:",
+        "    column: str",
+        "    bypass_roles: frozenset[str] = field(default_factory=frozenset)",
+        "",
+        "",
+    ]
+    if not rules:
+        lines.append("OWNERSHIP: dict[str, OwnerRule] = {}")
+    else:
+        lines.append("OWNERSHIP: dict[str, OwnerRule] = {")
+        for name, (column, bypass) in sorted(rules.items()):
+            roles = f"frozenset({{{', '.join(repr(r) for r in bypass)}}})" if bypass else "frozenset()"
+            lines.append(f"    {name!r}: OwnerRule(column={column!r}, bypass_roles={roles}),")
+        lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
 # ---- routers --------------------------------------------------------------------------
 
 
-def _deps(ep: ApiEndpoint) -> str:
+def _deps(ep: ApiEndpoint, *, user_param: bool = False) -> str:
     if ep.roles:
         return "dependencies=[Depends(require_roles(" + ", ".join(repr(r) for r in ep.roles) + "))], "
-    if ep.auth_required:
+    if ep.auth_required and not user_param:
         return "dependencies=[Depends(get_current_user)], "
     return ""
 
 
-def _decorator(ep: ApiEndpoint, extra: str) -> str:
+def _decorator(ep: ApiEndpoint, extra: str, *, user_param: bool = False) -> str:
     return (
-        f"@router.{ep.method.lower()}({ep.path!r}, {extra}{_deps(ep)}summary={(ep.summary or ep.operation_id)!r}, "
-        f"operation_id={ep.operation_id!r})"
+        f"@router.{ep.method.lower()}({ep.path!r}, {extra}{_deps(ep, user_param=user_param)}"
+        f"summary={(ep.summary or ep.operation_id)!r}, operation_id={ep.operation_id!r})"
     )
+
+
+def _signed_in(ep: ApiEndpoint) -> bool:
+    return bool(ep.auth_required or ep.roles)
 
 
 def build_router(routes: EntityRoutes) -> str:
     ent = routes.entity
     n = ent.name
     id_t = "uuid.UUID" if ent.id_type == "uuid" else "IntId"
-    uses_auth = any(ep.auth_required and not ep.roles for _, ep in routes.all())
-    needs_depends = any(ep.auth_required or ep.roles for _, ep in routes.all())
+    needs_depends = any(ep.roles for _, ep in routes.all())
     uses_roles = any(ep.roles for _, ep in routes.all())
+    uses_user = any(_signed_in(ep) for _, ep in routes.all())
     lines: list[str] = []
     schemas = set()
     for kind, ep in routes.all():
         fn = ident(ep.operation_id)
         params = _PARAM_RE.findall(ep.path)
         pid = params[-1] if params else "obj_id"
+        # Signed-in calls hand the user to the service, which applies the record-ownership rule.
+        signed = _signed_in(ep)
+        user_arg = ", user: CurrentUser" if signed else ""
+        svc = f"{n}Service(db, user)" if signed else f"{n}Service(db)"
         if kind == "list":
             schemas |= {"List", "Read"}
             lines += [
-                _decorator(ep, f"response_model={n}List, "),
-                f"def {fn}(db: DbSession, page: Page) -> {n}List:",
-                f"    items, total = {n}Service(db).list(limit=page.limit, offset=page.offset, sort=page.sort)",
+                _decorator(ep, f"response_model={n}List, ", user_param=signed),
+                f"def {fn}(db: DbSession, page: Page{user_arg}) -> {n}List:",
+                f"    items, total = {svc}.list(limit=page.limit, offset=page.offset, sort=page.sort)",
                 f"    return {n}List(items=[{n}Read.model_validate(i) for i in items], total=total, "
                 "limit=page.limit, offset=page.offset)",
             ]
         elif kind == "create":
             schemas |= {"Create", "Read"}
             lines += [
-                _decorator(ep, f"status_code=201, response_model={n}Read, "),
-                f"def {fn}(body: {n}Create, db: DbSession) -> Any:",
-                f"    return {n}Service(db).create(body.model_dump())",
+                _decorator(ep, f"status_code=201, response_model={n}Read, ", user_param=signed),
+                f"def {fn}(body: {n}Create, db: DbSession{user_arg}) -> Any:",
+                f"    return {svc}.create(body.model_dump())",
             ]
         elif kind == "get":
             schemas.add("Read")
             lines += [
-                _decorator(ep, f"response_model={n}Read, "),
-                f"def {fn}({pid}: {id_t}, db: DbSession) -> Any:",
-                f"    return {n}Service(db).get_or_404({pid})",
+                _decorator(ep, f"response_model={n}Read, ", user_param=signed),
+                f"def {fn}({pid}: {id_t}, db: DbSession{user_arg}) -> Any:",
+                f"    return {svc}.get_or_404({pid})",
             ]
         elif kind == "update":
             schemas |= {"Update", "Read"}
             lines += [
-                _decorator(ep, f"response_model={n}Read, "),
-                f"def {fn}({pid}: {id_t}, body: {n}Update, db: DbSession) -> Any:",
-                f"    return {n}Service(db).update({pid}, body.model_dump(exclude_unset=True))",
+                _decorator(ep, f"response_model={n}Read, ", user_param=signed),
+                f"def {fn}({pid}: {id_t}, body: {n}Update, db: DbSession{user_arg}) -> Any:",
+                f"    return {svc}.update({pid}, body.model_dump(exclude_unset=True))",
             ]
         elif kind == "delete":
             lines += [
-                _decorator(ep, "status_code=204, response_class=Response, "),
-                f"def {fn}({pid}: {id_t}, db: DbSession) -> None:",
-                f"    {n}Service(db).delete({pid})",
+                _decorator(ep, "status_code=204, response_class=Response, ", user_param=signed),
+                f"def {fn}({pid}: {id_t}, db: DbSession{user_arg}) -> None:",
+                f"    {svc}.delete({pid})",
             ]
         lines += ["", ""]
     deps = (
         ["DbSession"]
         + (["IntId"] if ent.id_type != "uuid" and (routes.get or routes.update or routes.delete) else [])
         + (["Page"] if routes.list else [])
-        + (["get_current_user"] if uses_auth else [])
+        + (["CurrentUser"] if uses_user else [])
         + (["require_roles"] if uses_roles else [])
     )
     fastapi_imports = (
@@ -891,25 +999,66 @@ _UPDATABLE = {"string", "text", "integer", "bigint", "boolean", "enum"}
 
 
 def build_entity_tests(
-    routes: EntityRoutes, by_name: dict[str, DataEntity], user_roles_default: str | None
+    routes: EntityRoutes,
+    by_name: dict[str, DataEntity],
+    user_roles_default: str | None,
+    ownership: tuple[str, list[str]] | None = None,
 ) -> str:
+    """Tests for one entity's CRUD endpoints. ``ownership`` (owner column, bypass roles) is given when auth is
+    on and the entity has an owner: the tests then act as the owner and also prove other users get 404s."""
     ent = routes.entity
     fn = datamodel.snake(ent.name)
     cols = [c for c in datamodel.columns(ent, by_name) if not c.get("generated")]
     plain = [c for c in cols if not c.get("foreign_key") and not datamodel.is_secret(c["name"])]
     comparable = [c["name"] for c in plain if c["type"] in _COMPARABLE]
-    required_fk = [c for c in cols if c.get("foreign_key") and not c.get("nullable")]
+    owner_col, bypass = ownership if ownership else (None, [])
+    required_fk = sorted(
+        (c for c in cols if c.get("foreign_key") and not c.get("nullable")),
+        key=lambda c: c["name"] == owner_col,  # prefer a reference that is not the owner
+    )
     missing_id = '"00000000-0000-0000-0000-000000000000"' if ent.id_type == "uuid" else "999999"
+    user = by_name.get("User")
+    user_json = "str({})" if user is not None and user.id_type == "uuid" else "{}"
+
+    def me_role(ep: ApiEndpoint) -> str | None:
+        """The role the acting owner needs: a non-privileged one when the endpoint allows it."""
+        if not ep.roles:
+            return None
+        return next((r for r in ep.roles if r not in bypass), ep.roles[0])
+
+    def me(ep: ApiEndpoint) -> list[str]:
+        if owner_col is None:
+            return []
+        role = me_role(ep)
+        return [f"    me = make_user(db{f', role={role!r}' if role else ''})"]
 
     def hdr(ep: ApiEndpoint) -> str:
+        if owner_col is not None and (ep.auth_required or ep.roles):
+            return "headers_for(user=me)"
         if ep.roles:
             return f"headers_for(role={ep.roles[0]!r})"
         return "auth_headers" if ep.auth_required else "{}"
 
-    needs_headers_for = any(ep.roles for _, ep in routes.all())
+    def mine(**extra: str) -> str:
+        args = [f"{owner_col}=me.id"] if owner_col else []
+        args += [f"{k}={v}" for k, v in extra.items()]
+        return f"make_{fn}(db{''.join(', ' + a for a in args)})"
+
+    def payload(**extra: str) -> str:
+        args = [f"{owner_col}={user_json.format('me.id')}"] if owner_col else []
+        args += [f"{k}={v}" for k, v in extra.items()]
+        return f"{fn}_payload(db{''.join(', ' + a for a in args)})"
+
+    needs_headers_for = owner_col is not None or any(ep.roles for _, ep in routes.all())
     fixtures = "client: TestClient, db: Session, auth_headers: dict[str, str]" + (
         ", headers_for: Callable[..., dict[str, str]]" if needs_headers_for else ""
     )
+    m2m = datamodel.m2m_relations(ent, by_name) if routes.create or routes.update else []
+    factory_imports = {f"make_{fn}", f"{fn}_payload"}
+    if owner_col:
+        factory_imports.add("make_user")
+    for r in m2m:
+        factory_imports.add(f"make_{datamodel.snake(r['target'])}")
     out = [
         HEADER,
         "from __future__ import annotations",
@@ -919,15 +1068,16 @@ def build_entity_tests(
         "from fastapi.testclient import TestClient",
         "from sqlalchemy.orm import Session",
         "",
-        f"from tests.factories import make_{fn}, {fn}_payload",
+        f"from tests.factories import {', '.join(sorted(factory_imports))}",
         "",
     ]
 
-    def url(ep: ApiEndpoint, obj: str | None = None) -> str:
-        if obj is None:
+    def url(ep: ApiEndpoint, obj: str | None = None, *, expr: str | None = None) -> str:
+        if obj is None and expr is None:
             return repr(ep.path)
         params = _PARAM_RE.findall(ep.path)
-        path = ep.path.replace("{" + params[-1] + "}", "{" + obj + ".id}") if params else ep.path
+        value = expr if expr is not None else f"{obj}.id"
+        path = ep.path.replace("{" + params[-1] + "}", "{" + value + "}") if params else ep.path
         return "f" + repr(path)
 
     if routes.create:
@@ -935,7 +1085,8 @@ def build_entity_tests(
         out += [
             "",
             f"def test_create_{fn}({fixtures}) -> None:",
-            f"    payload = {fn}_payload(db)",
+            *me(ep),
+            f"    payload = {payload()}",
             f"    r = client.post({url(ep)}, json=payload, headers={hdr(ep)})",
             "    assert r.status_code == 201, r.text",
             "    body = r.json()",
@@ -948,7 +1099,8 @@ def build_entity_tests(
         out += [
             "",
             f"def test_create_{fn}_rejects_unknown_fields({fixtures}) -> None:",
-            f"    payload = {fn}_payload(db, unexpected_field=1)",
+            *me(ep),
+            f"    payload = {payload(unexpected_field='1')}",
             f"    assert client.post({url(ep)}, json=payload, headers={hdr(ep)}).status_code == 422",
             "",
         ]
@@ -956,6 +1108,7 @@ def build_entity_tests(
             out += [
                 "",
                 f"def test_create_{fn}_requires_fields({fixtures}) -> None:",
+                *me(ep),
                 f"    assert client.post({url(ep)}, json={{}}, headers={hdr(ep)}).status_code == 422",
                 "",
             ]
@@ -964,7 +1117,9 @@ def build_entity_tests(
             out += [
                 "",
                 f"def test_create_{fn}_unknown_reference({fixtures}) -> None:",
-                f"    payload = {fn}_payload(db, {col}={missing_id})",
+                *me(ep),
+                f"    payload = {payload()}",
+                f"    payload[{col!r}] = {missing_id}",
                 f"    r = client.post({url(ep)}, json=payload, headers={hdr(ep)})",
                 "    assert r.status_code == 422, r.text",
                 "",
@@ -989,8 +1144,9 @@ def build_entity_tests(
         out += [
             "",
             f"def test_list_{fn}({fixtures}) -> None:",
-            f"    make_{fn}(db)",
-            f"    make_{fn}(db)",
+            *me(ep),
+            f"    {mine()}",
+            f"    {mine()}",
             f"    r = client.get({url(ep)}, headers={hdr(ep)})",
             "    assert r.status_code == 200, r.text",
             "    body = r.json()",
@@ -1015,7 +1171,8 @@ def build_entity_tests(
         out += [
             "",
             f"def test_get_{fn}({fixtures}) -> None:",
-            f"    obj = make_{fn}(db)",
+            *me(ep),
+            f"    obj = {mine()}",
             f"    r = client.get({url(ep, 'obj')}, headers={hdr(ep)})",
             "    assert r.status_code == 200, r.text",
             '    assert str(r.json()["id"]) == str(obj.id)',
@@ -1024,6 +1181,7 @@ def build_entity_tests(
         ]
     if routes.update:
         ep = routes.update
+        verb = "patch" if ep.method == "PATCH" else "put"
         target = next((c for c in plain if c["type"] in _UPDATABLE and not c.get("unique")), None) or next(
             (c for c in plain if c["type"] in _UPDATABLE), None
         )
@@ -1040,21 +1198,20 @@ def build_entity_tests(
             out += [
                 "",
                 f"def test_update_{fn}({fixtures}) -> None:",
-                f"    obj = make_{fn}(db)",
-                f"    r = client.patch({url(ep, 'obj')}, json={{{target['name']!r}: {new}}}, headers={hdr(ep)})"
-                if ep.method == "PATCH"
-                else f"    r = client.put({url(ep, 'obj')}, json={{{target['name']!r}: {new}}}, headers={hdr(ep)})",
+                *me(ep),
+                f"    obj = {mine()}",
+                f"    r = client.{verb}({url(ep, 'obj')}, json={{{target['name']!r}: {new}}}, headers={hdr(ep)})",
                 "    assert r.status_code == 200, r.text",
                 f"    assert r.json()[{target['name']!r}] == {new}",
                 "",
             ]
         required_plain = next((c for c in plain if not c.get("nullable")), None)
         if required_plain is not None:
-            verb = "patch" if ep.method == "PATCH" else "put"
             out += [
                 "",
                 f"def test_update_{fn}_rejects_null_for_required({fixtures}) -> None:",
-                f"    obj = make_{fn}(db)",
+                *me(ep),
+                f"    obj = {mine()}",
                 f"    r = client.{verb}({url(ep, 'obj')}, json={{{required_plain['name']!r}: None}}, headers={hdr(ep)})",
                 "    assert r.status_code == 422, r.text",
                 "",
@@ -1064,7 +1221,8 @@ def build_entity_tests(
         out += [
             "",
             f"def test_delete_{fn}({fixtures}) -> None:",
-            f"    obj = make_{fn}(db)",
+            *me(ep),
+            f"    obj = {mine()}",
             f"    r = client.delete({url(ep, 'obj')}, headers={hdr(ep)})",
             "    assert r.status_code == 204, r.text",
         ]
@@ -1083,7 +1241,180 @@ def build_entity_tests(
                 "    assert r.status_code == 403",
                 "",
             ]
+    if owner_col is not None:
+        out += _ownership_tests(
+            routes, fn, fixtures, owner_col, bypass, user_roles_default, user_json, url, payload
+        )
+    for r in m2m:
+        out += _m2m_tests(routes, r, by_name, fn, fixtures, hdr, me, mine, payload, url)
     return "\n".join(out).rstrip() + "\n"
+
+
+def _ownership_tests(
+    routes: EntityRoutes,
+    fn: str,
+    fixtures: str,
+    owner_col: str,
+    bypass: list[str],
+    default_role: str | None,
+    user_json: str,
+    url: Callable[..., str],
+    payload: Callable[..., str],
+) -> list[str]:
+    """Prove a regular user can't see or change another user's records, and privileged roles can."""
+    role_arg = f", role={default_role!r}" if default_role else ""
+
+    def usable(ep: ApiEndpoint | None, role: str | None) -> bool:
+        return ep is not None and bool(ep.auth_required or ep.roles) and (not ep.roles or role in ep.roles)
+
+    lst, get, upd, dele, cre = routes.list, routes.get, routes.update, routes.delete, routes.create
+    hidden = [
+        "",
+        f"def test_{fn}_records_of_other_users_are_hidden({fixtures}) -> None:",
+        f"    me = make_user(db{role_arg})",
+        "    headers = headers_for(user=me)",
+        f"    mine = make_{fn}(db, {owner_col}=me.id)",
+        f"    other = make_{fn}(db)  # owned by another user",
+    ]
+    checks = 0
+    if lst is not None and usable(lst, default_role):
+        checks += 1
+        hidden += [
+            f"    r = client.get({url(lst)}, headers=headers)",
+            "    assert r.status_code == 200, r.text",
+            '    ids = [str(item["id"]) for item in r.json()["items"]]',
+            '    assert ids == [str(mine.id)] and r.json()["total"] == 1',
+        ]
+    if get is not None and usable(get, default_role):
+        checks += 1
+        hidden += [
+            f"    assert client.get({url(get, 'mine')}, headers=headers).status_code == 200",
+            f"    assert client.get({url(get, 'other')}, headers=headers).status_code == 404",
+        ]
+    if upd is not None and usable(upd, default_role):
+        checks += 1
+        verb = "patch" if upd.method == "PATCH" else "put"
+        hidden.append(
+            f"    assert client.{verb}({url(upd, 'other')}, json={{}}, headers=headers).status_code == 404"
+        )
+    if dele is not None and usable(dele, default_role):
+        checks += 1
+        hidden += [
+            f"    assert client.delete({url(dele, 'other')}, headers=headers).status_code == 404",
+            "    db.refresh(other)  # still there",
+        ]
+        if routes.entity.soft_delete:
+            hidden.append("    assert other.deleted_at is None")
+    out = [*hidden, ""] if checks else []
+
+    reassign: list[str] = []
+    if cre is not None and usable(cre, default_role):
+        reassign += [
+            f"    r = client.post({url(cre)}, json={payload()}, headers=headers)",
+            "    assert r.status_code == 201, r.text",
+            f"    assert str(r.json()[{owner_col!r}]) == str(me.id)",
+            f"    body = {payload()}",
+            f"    body[{owner_col!r}] = {user_json.format('stranger.id')}",
+            f"    assert client.post({url(cre)}, json=body, headers=headers).status_code == 403",
+        ]
+    if upd is not None and usable(upd, default_role):
+        verb = "patch" if upd.method == "PATCH" else "put"
+        reassign += [
+            f"    mine = make_{fn}(db, {owner_col}=me.id)",
+            f"    r = client.{verb}({url(upd, 'mine')}, json={{{owner_col!r}: {user_json.format('stranger.id')}}}, headers=headers)",
+            "    assert r.status_code == 403, r.text",
+        ]
+    if reassign:
+        out += [
+            "",
+            f"def test_{fn}_cannot_be_given_to_another_user({fixtures}) -> None:",
+            f"    me = make_user(db{role_arg})",
+            "    stranger = make_user(db)",
+            "    headers = headers_for(user=me)",
+            *reassign,
+            "",
+        ]
+
+    if bypass:
+        admin = bypass[0]
+        seen: list[str] = []
+        if lst is not None and usable(lst, admin):
+            seen += [
+                f"    r = client.get({url(lst)}, headers=headers)",
+                '    assert str(other.id) in [str(item["id"]) for item in r.json()["items"]]',
+            ]
+        if get is not None and usable(get, admin):
+            seen.append(f"    assert client.get({url(get, 'other')}, headers=headers).status_code == 200")
+        if seen:
+            out += [
+                "",
+                f"def test_{fn}_privileged_role_sees_every_record({fixtures}) -> None:",
+                f"    other = make_{fn}(db)",
+                f"    headers = headers_for(role={admin!r})",
+                *seen,
+                "",
+            ]
+    return out
+
+
+def _m2m_tests(
+    routes: EntityRoutes,
+    rel: dict[str, Any],
+    by_name: dict[str, DataEntity],
+    fn: str,
+    fixtures: str,
+    hdr: Callable[[ApiEndpoint], str],
+    me: Callable[[ApiEndpoint], list[str]],
+    mine: Callable[..., str],
+    payload: Callable[..., str],
+    url: Callable[..., str],
+) -> list[str]:
+    """Linking records through a many-to-many relation: create, read back, replace, clear, unknown id."""
+    ids = datamodel.m2m_ids_field(rel)
+    target = by_name[rel["target"]]
+    make_t = f"make_{datamodel.snake(target.name)}"
+    as_json = "str({})" if target.id_type == "uuid" else "{}"
+    missing = '"00000000-0000-0000-0000-000000000000"' if target.id_type == "uuid" else "999999"
+    main = routes.create or routes.update
+    assert main is not None
+    lines = [
+        "",
+        f"def test_{fn}_{ids}_link_records({fixtures}) -> None:",
+        *me(main),
+        f"    a, b = {make_t}(db), {make_t}(db)",
+    ]
+    if routes.create:
+        ep = routes.create
+        lines += [
+            f"    body = {payload()}",
+            f"    body[{ids!r}] = [{as_json.format('a.id')}, {as_json.format('b.id')}]",
+            f"    r = client.post({url(ep)}, json=body, headers={hdr(ep)})",
+            "    assert r.status_code == 201, r.text",
+            f"    assert sorted(map(str, r.json()[{ids!r}])) == sorted([str(a.id), str(b.id)])",
+            '    obj_id = r.json()["id"]',
+            f"    body[{ids!r}] = [{missing}]",
+            f"    assert client.post({url(ep)}, json=body, headers={hdr(ep)}).status_code == 422",
+        ]
+    else:
+        lines += [f"    obj_id = {mine()}.id"]
+    if routes.get:
+        ep = routes.get
+        lines += [
+            f"    r = client.get({url(ep, expr='obj_id')}, headers={hdr(ep)})",
+            f"    assert r.status_code == 200 and isinstance(r.json()[{ids!r}], list)",
+        ]
+    if routes.update:
+        ep = routes.update
+        verb = "patch" if ep.method == "PATCH" else "put"
+        lines += [
+            f"    r = client.{verb}({url(ep, expr='obj_id')}, json={{{ids!r}: [{as_json.format('b.id')}]}}, headers={hdr(ep)})",
+            "    assert r.status_code == 200, r.text",
+            f"    assert [str(i) for i in r.json()[{ids!r}]] == [str(b.id)]",
+            f"    r = client.{verb}({url(ep, expr='obj_id')}, json={{{ids!r}: []}}, headers={hdr(ep)})",
+            f"    assert r.status_code == 200 and r.json()[{ids!r}] == []",
+            f"    assert client.{verb}({url(ep, expr='obj_id')}, json={{{ids!r}: None}}, headers={hdr(ep)}).status_code == 422",
+        ]
+    return [*lines, ""]
 
 
 def build_seed(entities: list[DataEntity], by_name: dict[str, DataEntity]) -> str:

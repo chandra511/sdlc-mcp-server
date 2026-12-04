@@ -67,6 +67,26 @@ def pluralize(word: str) -> str:
     return word + "s"
 
 
+def singularize(word: str) -> str:
+    if re.search(r"[^aeiou]ies$", word):
+        return word[:-3] + "y"
+    if re.search(r"(s|x|z|ch|sh)es$", word):
+        return word[:-2]
+    if word.endswith("s") and not word.endswith("ss"):
+        return word[:-1]
+    return word
+
+
+def m2m_ids_field(relation: dict[str, Any]) -> str:
+    """API field carrying the ids of a many-to-many relation: products -> product_ids."""
+    return f"{singularize(relation['name'])}_ids"
+
+
+def m2m_relations(ent: DataEntity, by_name: dict[str, DataEntity]) -> list[dict[str, Any]]:
+    """The entity's many-to-many relations whose target exists."""
+    return [r for r in ent.relations if r["kind"] == "many_to_many" and r["target"] in by_name]
+
+
 def snake(name: str) -> str:
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
 
@@ -536,22 +556,30 @@ def openapi_schemas(s: Session, project: Project) -> dict[str, Any]:
                 }
             )
         cols = visible
-        read_props = {c["name"]: _prop(c) for c in cols}
+        links = {
+            m2m_ids_field(r): {
+                "type": "array",
+                "items": dict(OPENAPI_TYPES[by_name[r["target"]].id_type]),
+                "description": f"Ids of the linked {r['target']} records",
+            }
+            for r in m2m_relations(e, by_name)
+        }
+        read_props = {**{c["name"]: _prop(c) for c in cols}, **links}
         schemas[f"{e.name}Read"] = {
             "type": "object",
             "description": e.description or f"A {e.name}.",
             "properties": read_props,
-            "required": [c["name"] for c in cols if not c.get("nullable")],
+            "required": [c["name"] for c in cols if not c.get("nullable")] + list(links),
         }
         schemas[f"{e.name}Create"] = {
             "type": "object",
-            "properties": {c["name"]: _prop(c) for c in writable},
+            "properties": {**{c["name"]: _prop(c) for c in writable}, **links},
             "required": [c["name"] for c in writable if not c.get("nullable") and c.get("default") is None],
         }
         schemas[f"{e.name}Update"] = {
             "type": "object",
             "description": "Partial update; every field is optional.",
-            "properties": {c["name"]: _prop(c) for c in writable},
+            "properties": {**{c["name"]: _prop(c) for c in writable}, **links},
         }
         schemas[f"{e.name}List"] = {
             "type": "object",

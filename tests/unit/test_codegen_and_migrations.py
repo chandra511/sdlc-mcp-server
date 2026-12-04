@@ -8,6 +8,9 @@ from sdlc_forge.core.codegen import CodeWriter, GenFile, merge_regions
 from sdlc_forge.core.errors import PolicyError
 from sdlc_forge.core.runner import Runner
 from sdlc_forge.core.workspace import Workspace
+from sdlc_forge.db.models import ApiEndpoint, DataEntity
+from sdlc_forge.services import codegen_python as cg
+from sdlc_forge.services import datamodel
 from sdlc_forge.services.migration_review import review_source
 
 # ---- code writer ----------------------------------------------------------------------
@@ -127,3 +130,41 @@ def downgrade():
     r = review_source(src)
     assert r["safe"] and r["counts"]["error"] == 0 and r["counts"]["warning"] == 0
     assert r["operations"] == 3
+
+
+# ---- ownership and many-to-many helpers ------------------------------------------------
+
+
+def _entity(name: str, fields: list[dict], relations: list[dict] | None = None) -> DataEntity:
+    rels = [{"kind": "many_to_one", "required": True, "on_delete": "restrict", **r} for r in relations or []]
+    return DataEntity(name=name, table_name=datamodel.default_table(name), fields=fields, relations=rels)
+
+
+def test_owner_relation_and_bypass_roles() -> None:
+    role = {"name": "role", "type": "enum", "enum_values": ["member", "editor", "admin"], "default": "member"}
+    user = _entity("User", [role])
+    note = _entity(
+        "Note",
+        [],
+        [{"name": "reviewer", "target": "User"}, {"name": "author", "target": "User"}],
+    )
+    tag = _entity("Tag", [], [{"name": "notes", "target": "Note", "kind": "many_to_many"}])
+    by_name = {e.name: e for e in (user, note, tag)}
+    assert cg.owner_relation(note, by_name)["name"] == "author"  # a conventional owner name wins
+    assert cg.owner_relation(tag, by_name) is None and cg.owner_relation(user, by_name) is None
+    # 'admin' always bypasses; other roles only when the design grants them extra rights
+    assert cg.owner_bypass_roles([user, note], []) == ["admin"]
+    eps = [ApiEndpoint(method="DELETE", path="/x/{id}", operation_id="x", roles=["editor", "member"])]
+    assert cg.owner_bypass_roles([user, note], eps) == ["editor", "admin"]
+    assert cg.ownership_rules([user, note, tag], []) == {"Note": ("author_id", ["admin"])}
+    text = cg.build_ownership({"Note": ("author_id", ["admin"])})
+    assert "'Note': OwnerRule(column='author_id', bypass_roles=frozenset({'admin'}))" in text
+    assert "OWNERSHIP: dict[str, OwnerRule] = {}" in cg.build_ownership({})
+
+
+def test_many_to_many_ids_field_names() -> None:
+    assert datamodel.singularize("products") == "product"
+    assert datamodel.singularize("categories") == "category"
+    assert datamodel.singularize("boxes") == "box"
+    assert datamodel.singularize("staff") == "staff"
+    assert datamodel.m2m_ids_field({"name": "categories"}) == "category_ids"

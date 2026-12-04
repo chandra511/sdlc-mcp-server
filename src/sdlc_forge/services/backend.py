@@ -181,8 +181,10 @@ def _ctx(project: Project, entities: list[DataEntity]) -> dict[str, Any]:
     }
 
 
-def _static_files(ctx: dict[str, Any]) -> list[GenFile]:
+def _static_files(ctx: dict[str, Any], ownership: str | None = None) -> list[GenFile]:
     files = [GenFile(f"{BACKEND}/{out}", render(f"{PACK}/{tpl}", **ctx), mode) for tpl, out, mode in STATIC]  # type: ignore[arg-type]
+    # Record-ownership rules (app/services/base.py imports them); generate() fills them from the design.
+    files.append(GenFile(f"{BACKEND}/app/core/ownership.py", ownership or cg.build_ownership({})))
     files.append(
         GenFile(f"{BACKEND}/migrations/script.py.mako", render(f"{PACK}/migrations/script.py.mako"), "owned")
     )
@@ -365,7 +367,11 @@ def generate(
     by_name = {e.name: e for e in entities}
     classified = cg.classify(endpoints, entities, auth)
     ctx = _ctx(project, entities)
-    files = [GenFile(f.path, _fix_python_template(f.content), f.mode) for f in _static_files(ctx)]
+    owners = cg.ownership_rules(entities, endpoints)
+    files = [
+        GenFile(f.path, _fix_python_template(f.content), f.mode)
+        for f in _static_files(ctx, cg.build_ownership(owners))
+    ]
     assoc = cg.build_associations(entities)
     if assoc:
         files.append(GenFile(f"{BACKEND}/app/models/associations.py", assoc))
@@ -391,7 +397,7 @@ def generate(
         files.append(
             GenFile(
                 f"{BACKEND}/tests/api/test_{router_mod}.py",
-                cg.build_entity_tests(routes, by_name, role_default),
+                cg.build_entity_tests(routes, by_name, role_default, owners.get(name) if auth else None),
             )
         )
     files.append(GenFile(f"{BACKEND}/tests/factories.py", cg.build_factories(entities, by_name)))
@@ -414,9 +420,13 @@ def generate(
     out["custom"] = custom_result
     if not dry_run:
         set_backend_state(project, generated=True)
+    out["ownership"] = {
+        name: {"owner_column": col, "bypass_roles": roles} for name, (col, roles) in owners.items()
+    }
     out["note"] = (
         "Custom endpoints are 501 stubs in backend/app/api/v1/custom.py until implemented. "
-        "Business rules go in backend/app/services/<entity>.py (never overwritten)."
+        "Business rules go in backend/app/services/<entity>.py (never overwritten). Records with an owner "
+        "(a reference to User) are visible only to their owner and to the roles in app/core/ownership.py."
     )
     return out
 
@@ -610,8 +620,8 @@ def add_auth(
         out["dev_env"] = "added a random SECRET_KEY to backend/.env"
     out["security_notes"] = [
         "Passwords: argon2id. Tokens: HS256 JWT, 15-minute access and 7-day refresh tokens.",
-        "Login lockout after 5 failures for 15 minutes (in memory, per process: use Redis with several "
-        "replicas).",
+        "Login lockout after 5 failures for 15 minutes: in memory per process by default; set REDIS_URL to "
+        "share it between replicas.",
         "Registration creates users with the default role; roles are never taken from the request.",
         "Set SECRET_KEY (32+ random characters) in every non-dev environment.",
     ]

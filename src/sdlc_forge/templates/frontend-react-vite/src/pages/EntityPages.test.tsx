@@ -32,7 +32,7 @@ function sample(field: FieldMeta, n: number): string | boolean {
 
 function row(entity: Entity, n: number): Row {
   const r: Row = { id: n };
-  for (const f of entity.detailFields) r[f.name] = f.type === "boolean" ? true : sample(f, n);
+  for (const f of entity.detailFields) r[f.name] = f.type === "references" ? [n] : f.type === "boolean" ? true : sample(f, n);
   return r;
 }
 
@@ -93,6 +93,7 @@ describe.each(creatable.map((e) => [e.name, e] as const))("%s create form", (_na
     wrap(<EntityFormPage entity={entity} mode="create" />, `${entity.route}/new`, `${entity.route}/new`);
     await screen.findByRole("button", { name: "Create" });
     for (const f of visible) {
+      if (f.type === "references") continue; // optional; covered by the many-to-many test below
       const input = screen.getByLabelText(new RegExp(`^${f.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
       const value = sample(f, 3);
       if (f.type === "boolean") continue;
@@ -112,5 +113,40 @@ describe.each(creatable.map((e) => [e.name, e] as const))("%s create form", (_na
       for (const f of visible.filter((x) => x.required)) expect(payload).toHaveProperty(f.name);
     }
     create.mockRestore();
+  });
+});
+
+// Many-to-many links are edited with a multi-select of the target's records and sent as a list of ids.
+const linking = creatable.flatMap((e) =>
+  e.createFields
+    .filter((f) => f.type === "references" && !e.createFields.some((x) => x.type === "reference" && !x.reference?.currentUser))
+    .map((f) => [`${e.name}.${f.name}`, e, f] as const),
+);
+
+describe.each(linking)("%s multi-select", (_name, entity, field) => {
+  it("sends the chosen ids", async () => {
+    const target = ENTITIES.find((e) => e.name === field.reference?.entity)!;
+    const options = target.api.list ? vi.spyOn(target.api as Required<EntityApi>, "list").mockResolvedValue({ items: [row(target, 1), row(target, 2)], total: 2, limit: 200, offset: 0 }) : null;
+    const create = vi.spyOn(entity.api as Required<EntityApi>, "create").mockResolvedValue(row(entity, 9));
+    wrap(<EntityFormPage entity={entity} mode="create" />, `${entity.route}/new`, `${entity.route}/new`);
+    await screen.findByRole("button", { name: "Create" });
+    for (const f of entity.createFields.filter((x) => !x.reference?.currentUser && x.type !== "references" && x.type !== "boolean")) {
+      const input = screen.getByLabelText(new RegExp(`^${f.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+      if (input.tagName === "SELECT") await userEvent.selectOptions(input, String(sample(f, 4)));
+      else await userEvent.type(input, String(sample(f, 4)).replace(/[{[]/g, (c) => c + c));
+    }
+    const links = screen.getByLabelText(new RegExp(`^${field.label}`));
+    if (links.tagName === "SELECT") {
+      expect(links).toHaveProperty("multiple", true);
+      await waitFor(() => expect(links.querySelectorAll("option")).toHaveLength(2));
+      await userEvent.selectOptions(links, ["1", "2"]);
+    } else {
+      await userEvent.type(links, "1, 2");
+    }
+    await userEvent.click(screen.getByRole("button", { name: "Create" }));
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+    expect(create.mock.calls[0][0][field.name]).toEqual([1, 2]);
+    create.mockRestore();
+    options?.mockRestore();
   });
 });

@@ -162,7 +162,7 @@ def build_endpoints(spec: dict[str, Any]) -> tuple[str, list[str]]:
 
 # ---- entity metadata ---------------------------------------------------------------------------
 
-_LIST_SKIP = {"text", "json"}
+_LIST_SKIP = {"text", "json", "references"}
 
 
 def _field(
@@ -201,6 +201,21 @@ def _field(
     return out
 
 
+def _links(ent: DataEntity, by_name: dict[str, DataEntity]) -> list[dict[str, Any]]:
+    """Many-to-many relations as multi-select fields holding the linked records' ids."""
+    return [
+        {
+            "name": datamodel.m2m_ids_field(r),
+            "label": humanize(r["name"]),
+            "type": "references",
+            "required": False,
+            "nullable": False,
+            "reference": {"entity": r["target"]},
+        }
+        for r in datamodel.m2m_relations(ent, by_name)
+    ]
+
+
 def build_meta(
     entities: list[DataEntity], endpoints: list[ApiEndpoint], auth: bool, default_role: str | None
 ) -> dict[str, Any]:
@@ -224,14 +239,15 @@ def build_meta(
         visible = [c for c in cols if not datamodel.is_secret(c["name"])]
         has_password = len(visible) != len(cols)
         writable = [c for c in visible if not c.get("generated")]
+        links = _links(ent, by_name)
         detail = [
             _field(c, ent, by_name, for_form=False, current_user_targets=current_user_targets)
             for c in visible
-        ]
+        ] + copy.deepcopy(links)
         create = [
             _field(c, ent, by_name, for_form=True, current_user_targets=current_user_targets)
             for c in writable
-        ]
+        ] + links
         if has_password:
             create.append(
                 {
