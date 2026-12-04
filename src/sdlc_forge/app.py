@@ -116,6 +116,7 @@ def build_app(settings: Settings) -> App:
         requirements,
         security,
         testing,
+        tracker,
     )
 
     core.register(app)
@@ -134,6 +135,7 @@ def build_app(settings: Settings) -> App:
     operations.register(app)
     maintenance.register(app)
     handover.register(app)
+    tracker.register(app)
     resources.register(app)
     prompts.register(app)
 
@@ -144,7 +146,10 @@ def build_app(settings: Settings) -> App:
         block_on_severity=settings.policy.block_on_severity,
         workspace_root=workspace.root,
     )
-    toolsets.enable(settings.toolsets)
+    names = list(settings.toolsets)
+    if settings.providers.tracker != "internal" and "tracker" not in names:
+        names.append("tracker")  # a configured tracker brings its tools along
+    toolsets.enable(names)
     log.info(
         "SDLC Forge %s ready; workspace=%s toolsets=%s", __version__, workspace.root, sorted(toolsets.enabled)
     )

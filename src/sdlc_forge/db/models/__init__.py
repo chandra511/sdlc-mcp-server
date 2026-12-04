@@ -9,6 +9,7 @@ from sdlc_forge.db.models.planning import Epic, Risk, Sprint, Task, UserStory
 from sdlc_forge.db.models.project import Environment, GateEvaluation, KeyCounter, Project, Stakeholder
 from sdlc_forge.db.models.quality import Defect, Finding, ScanRun, TestRun
 from sdlc_forge.db.models.requirements import Requirement, story_requirements
+from sdlc_forge.db.models.tracker import TrackerComment, TrackerLink
 
 __all__ = [
     "ApiEndpoint",
@@ -37,6 +38,8 @@ __all__ = [
     "Task",
     "TestRun",
     "Threat",
+    "TrackerComment",
+    "TrackerLink",
     "UserStory",
     "story_requirements",
 ]

@@ -20,6 +20,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column
 
 from sdlc_forge.db.base import Base, IdMixin, TimestampMixin
+from sdlc_forge.db.models.tracker import TrackedMixin
 
 
 class TestRun(IdMixin, TimestampMixin, Base):
@@ -84,7 +85,7 @@ class Finding(IdMixin, TimestampMixin, Base):
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
-class Defect(IdMixin, TimestampMixin, Base):
+class Defect(IdMixin, TimestampMixin, TrackedMixin, Base):
     __tablename__ = "defects"
     __table_args__ = (UniqueConstraint("project_id", "key", name="uq_defects_project_key"),)
 

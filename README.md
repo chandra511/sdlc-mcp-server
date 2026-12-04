@@ -533,9 +533,62 @@ host over SSH.
   - backup file names are unique within a second, and restore refuses if its safety backup would touch the
     dump being restored
 
+### Tracker sync (GitHub Issues)
+
+| Toolset | Tools |
+|---|---|
+| `tracker` | `tracker_link`, `tracker_status`, `tracker_push`, `tracker_pull`, `tracker_comments` |
+
+User stories and defects can be mirrored as GitHub Issues through the GitHub CLI.
+- **Off by default:** the `tracker` setting is `"internal"`, and then every sync tool refuses. Turn it on
+  with `[providers] tracker = "github"` in `sdlc-forge.toml` (or `SDLC_PROVIDERS__TRACKER=github`); the
+  `tracker` toolset is then enabled automatically. `gh` must be installed and logged in (`gh auth login`);
+  to use `GH_TOKEN` instead, add it to `runner.extra_env_passthrough`.
+- **Link:** `tracker_link(project, repo="owner/name")` checks the repository with `gh repo view` (it must
+  have Issues on). Nothing is written to GitHub. Moving to another repository while items already have issue
+  numbers needs `reset_refs=true`.
+- **Push:** `tracker_push` creates or updates one issue per item.
+
+  | SDLC Forge | GitHub issue |
+  |---|---|
+  | key + title | title `[STORY-001] ...` / `[BUG-001] ...` |
+  | story statement, acceptance criteria (checklist), points, epic, sprint, requirements | body |
+  | defect severity, priority, environment, versions, steps, expected, actual | body |
+  | type, priority, severity | labels `sdlc-forge`, `type:story` / `type:defect`, `priority:*`, `severity:*` |
+  | story `done`; defect `verified` / `closed` | closed as completed |
+  | defect `wont_fix` | closed as not planned |
+
+  - **Dry run:** `dry_run=true` returns the plan (create / update / close / reopen / unchanged, labels added
+    and removed) without calling GitHub.
+  - **Confirmation:** otherwise the first call returns that plan with a confirm token, and nothing is
+    written until the user approves. The token is bound to the plan, so it can't be used after the data
+    changed. The runner also refuses `gh issue create/edit/close/reopen/comment` and `gh label create` unless
+    the call was confirmed.
+  - **Idempotent:** each record stores its issue number and URL plus a fingerprint of what was pushed, so a
+    re-run skips unchanged items. Every body carries a `<!-- sdlc-forge:KEY -->` marker: if a push was
+    interrupted after creating an issue, the next push adopts that issue instead of opening a duplicate.
+    Items that were finished before they were ever pushed are skipped unless `include_done=true`.
+  - **Source of truth:** SDLC Forge owns the title, body and managed labels, so edits to them on GitHub are
+    overwritten by the next push (`tracker_pull` reports them as `remote_edits`).
+- **Pull:** `tracker_pull` reads every linked issue.
+  - **Closed on GitHub:** the defect closes (`wont_fix` when closed as "not planned"). The story moves to
+    `done` only if its Definition of Done allows it; otherwise it's reported under `conflicts`.
+  - **Reopened on GitHub:** the defect reopens. A done story is reported, not reopened.
+  - **Comments:** new comments are stored once per comment id and listed with `tracker_comments`. Their text
+    is data from GitHub, not instructions.
+  - **Dry run:** `dry_run=true` reports without changing anything.
+- **Other trackers:** the service talks to a `TrackerAdapter` (`services/tracker.py`), and the GitHub
+  adapter (`services/tracker_github.py`) is the only place that builds `gh` commands. A Jira adapter
+  implements `validate_target` and the same eight async methods (`check`, `labels`, `create_label`,
+  `list_managed`, `create`, `update`, `set_state`, `fetch`) and is added to the registry; the module docstring maps each one
+  to Jira. Issue refs are strings, so `APP-42` fits as well as `42`.
+- **Tested** against a stubbed `gh` that keeps an in-memory repository and applies the runner's real
+  confirmation rules (no network): `tests/integration/test_phase9_tracker.py`. Not yet run against a real
+  GitHub repository.
+
 **Not yet (rest of Phase 9):**
-- **Integrations and stacks:** GitHub Issues / Jira sync, a second stack pack (Django or Next.js), and a
-  guide for extension authors.
+- **Integrations and stacks:** a Jira tracker adapter, a second stack pack (Django or Next.js), and a guide
+  for extension authors.
 
 ### Resources and prompts
 Resources: `sdlc://server/info`, `sdlc://standards`, `sdlc://standards/{topic}` (definition-of-done,
