@@ -45,7 +45,13 @@ def k8s_config(env: Any) -> dict[str, Any]:
 
 
 def validate(
-    context: str, namespace: str, public_port: int, replicas: int, storage: str, expose: str | None = None
+    context: str,
+    namespace: str,
+    public_port: int,
+    replicas: int,
+    storage: str,
+    expose: str | None = None,
+    renderer: str = "kubectl",
 ) -> dict[str, Any]:
     if not _CONTEXT.match(context) or context.startswith("-"):
         raise SDLCError("context is a kubeconfig context name, e.g. docker-desktop")
@@ -60,7 +66,10 @@ def validate(
     expose = expose or ("port-forward" if context == "docker-desktop" else "loadbalancer")
     if expose not in ("port-forward", "loadbalancer"):
         raise SDLCError("expose is port-forward (local clusters) or loadbalancer")
+    if renderer not in ("kubectl", "helm"):
+        raise SDLCError("renderer is kubectl (plain manifests) or helm (the generated chart)")
     return {
+        "renderer": renderer,
         "context": context,
         "namespace": namespace,
         "public_port": public_port,
@@ -327,6 +336,17 @@ def _deployment(
 class K8sProvider(Provider):
     name = "k8s"
     features: frozenset[str] = frozenset()
+    strategies = ("rolling", "blue-green", "canary")
+
+    def effective_strategy(self, requested: str) -> str:
+        if self.cfg.get("renderer") == "helm":
+            return "rolling"  # Helm upgrades are rolling updates (blue-green/canary use renderer=kubectl)
+        return super().effective_strategy(requested)
+
+    @property
+    def strategy(self) -> str:
+        return self.effective_strategy((self.env.config or {}).get("deploy_strategy", "rolling"))
+
     #: set by the app at start-up; runs kubectl port-forward when the LoadBalancer is not reachable from here
     procs: Any = None
 
@@ -384,6 +404,8 @@ class K8sProvider(Provider):
                 k, _, v = line.partition("=")
                 values[k] = v
         path.unlink(missing_ok=True)  # the cluster gets its own copy as a Secret
+        for key in [k for k in values if k.startswith("OFFSITE_") or k == "GRAFANA_ADMIN_PASSWORD"]:
+            del values[key]  # tooling credentials, not application configuration
         name = values["POSTGRES_USER"]
         values["DATABASE_URL"] = (
             f"postgresql+psycopg://{name}:{values['POSTGRES_PASSWORD']}@db:5432/{values['POSTGRES_DB']}"
@@ -404,6 +426,33 @@ class K8sProvider(Provider):
         return text.encode()
 
     async def up(self, version: str) -> dict[str, Any]:
+        from sdlc_forge.services import k8s_rollouts as ro
+
+        if self.cfg.get("renderer") == "helm":
+            return await ro.helm_up(self, version)
+        if self.strategy == "blue-green":
+            return await ro.bluegreen_up(self, version)
+        if self.strategy == "canary":
+            return await ro.canary_up(self, version)
+        return await self.rolling_up(version)
+
+    async def finalize(self, version: str) -> dict[str, Any]:
+        from sdlc_forge.services import k8s_rollouts as ro
+
+        if self.cfg.get("renderer") != "helm" and self.strategy == "canary":
+            return await ro.canary_finalize(self, version)
+        return await super().finalize(version)
+
+    async def revert(self, version: str) -> dict[str, Any]:
+        from sdlc_forge.services import k8s_rollouts as ro
+
+        if self.cfg.get("renderer") == "helm":
+            return await ro.helm_revert(self, version)
+        if self.strategy == "canary":
+            return await ro.canary_abort(self, version)
+        return await self.up(version)  # blue-green: switches back to the color that still runs it
+
+    async def rolling_up(self, version: str) -> dict[str, Any]:
         await self.check()
         values = self._values(version)
         job = _job_name(version)
@@ -449,6 +498,16 @@ class K8sProvider(Provider):
                     "output_tail": _tail(ro),
                     "services": await self.status(),
                 }
+        # Deployments of the blue-green and canary layouts are replaced by the plain ones now
+        await self.kubectl(
+            "delete",
+            "deployment",
+            *self._ns(),
+            "-l",
+            "sdlc-forge/track",
+            "--ignore-not-found",
+            confirmed=True,
+        )
         public = await self._expose()
         healthy = await self._wait_public(90)
         return {
@@ -537,9 +596,16 @@ class K8sProvider(Provider):
         comps = [service] if service else ["backend", "frontend", "db"]
         out: list[str] = []
         for comp in comps:
-            target = "statefulset/db" if comp == "db" else f"deployment/{comp}"
+            # by label: the Deployments are named differently per layout (backend, backend-blue, app-backend)
             res = await self.kubectl(
-                "logs", *self._ns(), target, f"--tail={lines}", "--all-containers=true", timeout=60
+                "logs",
+                *self._ns(),
+                "-l",
+                f"app.kubernetes.io/component={comp}",
+                f"--tail={lines}",
+                "--all-containers=true",
+                "--max-log-requests=10",
+                timeout=60,
             )
             if res.ok:
                 out += [f"{comp} | {line}" for line in res.stdout.splitlines()]

@@ -226,13 +226,93 @@ def register(app: App) -> None:
                 s, vault, app.workspace, app.runner, get_project(s, project), env, "backup", "down"
             )
 
+    @ts.tool("ops", title="Configure off-site backups", idempotent=True)
+    async def offsite_configure(
+        project: str,
+        env: str = "prod",
+        endpoint: str | None = None,
+        bucket: str = "sdlc-forge-backups",
+        access_key: str | None = None,
+        secret_key: str | None = None,
+        region: str = "us-east-1",
+        prefix: str | None = None,
+        keep_days: int = 30,
+        server_image: str | None = None,
+    ) -> dict[str, Any]:
+        """Copy the environment's database backups to an S3-compatible bucket. Without endpoint, starts (once)
+        a managed MinIO server in one container on this machine (API 127.0.0.1:19000, console :19001) with
+        generated credentials. With endpoint (AWS S3, B2, R2, Wasabi, another MinIO, ...) give access_key and
+        secret_key; they are stored encrypted as environment secrets. Every manual and pre-deploy backup is
+        then copied to s3://bucket/prefix/env/, scheduled backups get an rclone sidecar (rerun
+        backup_schedule), and off-site copies older than keep_days are deleted."""
+        from sdlc_forge.services import offsite
+
+        with app.db.session() as s:
+            out = await offsite.configure(
+                s,
+                vault,
+                app.workspace,
+                app.runner,
+                get_project(s, project),
+                env,
+                endpoint=endpoint,
+                bucket=bucket,
+                access_key=access_key,
+                secret_key=secret_key,
+                region=region,
+                prefix=prefix,
+                keep_days=keep_days,
+                server_image=server_image,
+            )
+            p = get_project(s, project)
+            if ops.load(app.workspace, p)["backups"].get(env):  # regenerate the sidecar with its companion
+                b = ops.load(app.workspace, p)["backups"][env]
+                ops.backup_schedule(s, app.workspace, p, env, b["interval_hours"], b["keep_days"])
+                out["backup_schedule"] = "regenerated with the off-site companion; restart it with backup_up"
+            return out
+
+    @ts.tool("ops", title="List off-site backups", read_only=True)
+    async def offsite_list(project: str, env: str = "prod") -> dict[str, Any]:
+        """Backups of an environment in its off-site bucket, newest first."""
+        from sdlc_forge.services import offsite
+
+        with app.db.session() as s:
+            return await offsite.listing(s, vault, app.workspace, app.runner, get_project(s, project), env)
+
+    @ts.tool("ops", title="Copy backups off-site")
+    async def offsite_push(project: str, env: str = "prod", backup: str | None = None) -> dict[str, Any]:
+        """Copy the latest (or the given) local backup of an environment to its off-site bucket now, then
+        apply the retention."""
+        from sdlc_forge.core.errors import SDLCError
+        from sdlc_forge.services import environments as envs
+        from sdlc_forge.services import offsite
+
+        with app.db.session() as s:
+            p = get_project(s, project)
+            found = ops._backups(app.workspace, p, env)
+            if backup:
+                found = [x for x in found if x.name == backup.rsplit("/", 1)[-1]]
+            if not found:
+                raise SDLCError(f"no local {env} backup to copy; run db_backup_env first")
+            return await offsite.push(
+                s, vault, app.workspace, app.runner, p, envs.get_env(s, p, env), found[0].name
+            )
+
     @ts.tool("ops", title="Disaster-recovery drill")
-    async def dr_drill(project: str, env: str = "prod", backup: str | None = None) -> dict[str, Any]:
+    async def dr_drill(
+        project: str,
+        env: str = "prod",
+        backup: str | None = None,
+        source: Literal["local", "offsite"] = "local",
+    ) -> dict[str, Any]:
         """Restore the latest (or the given) backup into a throw-away PostgreSQL container, verify the schema
         version and row counts (compared with the live database when it runs), measure RTO and RPO, then
-        delete the container. The live environment is not touched."""
+        delete the container. The live environment is not touched. source="offsite" downloads the dump from
+        the off-site bucket first (the case where this machine is lost)."""
         with app.db.session() as s:
-            return await ops.dr_drill(s, app.workspace, app.runner, get_project(s, project), env, backup)
+            return await ops.dr_drill(
+                s, app.workspace, app.runner, get_project(s, project), env, backup, source=source, vault=vault
+            )
 
     # ---- maintenance --------------------------------------------------------------------------------------
     @ts.tool("ops", title="Check dependency updates", read_only=True)

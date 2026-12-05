@@ -575,14 +575,26 @@ async def run_local(
     return {"ok": ok, "seconds": round(time.perf_counter() - started, 1), "stages": results}
 
 
-def strategy_set(s: Session, project: Project, env: str, strategy: str) -> dict[str, Any]:
+def strategy_set(
+    s: Session,
+    project: Project,
+    env: str,
+    strategy: str,
+    *,
+    canary_weight: int = 20,
+    canary_max_error_ratio: float = 0.05,
+) -> dict[str, Any]:
     if strategy not in STRATEGIES:
         raise SDLCError(f"strategy must be one of {', '.join(STRATEGIES)}")
+    if not 1 <= canary_weight <= 50 or not 0 <= canary_max_error_ratio < 1:
+        raise SDLCError("canary_weight is 1-50 (percent) and canary_max_error_ratio 0-1")
     e = s.scalar(select(Environment).where(Environment.project_id == project.id, Environment.name == env))
     if e is None:
         raise SDLCError(f"no environment {env!r}")
     cfg = dict(e.config or {})
     cfg["deploy_strategy"] = strategy
+    if strategy == "canary":
+        cfg["canary_settings"] = {"weight": canary_weight, "max_error_ratio": canary_max_error_ratio}
     e.config = cfg
     s.flush()
     notes = {
@@ -591,9 +603,26 @@ def strategy_set(s: Session, project: Project, env: str, strategy: str) -> dict[
         "blue-green": "Starts the new version beside the old one and switches traffic when healthy; instant rollback.",
         "canary": "Sends a small share of traffic to the new version first; needs metrics to judge it.",
     }
-    return {
+    support = {
+        "compose": ("recreate", "blue-green"),
+        "ssh-vm": ("recreate", "blue-green"),
+        "k8s": ("rolling", "blue-green", "canary"),
+    }.get(e.provider, (strategy,))
+    out: dict[str, Any] = {
         "env": env,
         "strategy": strategy,
         "meaning": notes[strategy],
-        "note": "The deploy tools (Phase 7) carry this out.",
+        "provider": e.provider,
+        "carried_out": strategy in support,
+        "note": f"deploy carries this out on {e.provider}"
+        if strategy in support
+        else f"the {e.provider} provider supports {', '.join(support)}; deploy falls back to {support[0]}",
     }
+    if strategy == "canary":
+        out["canary"] = cfg["canary_settings"]
+    if strategy == "blue-green":
+        out["migrations"] = (
+            "both versions share one database while the old color stays ready: migrations must be backward "
+            "compatible (expand, deploy, contract later)"
+        )
+    return out

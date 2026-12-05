@@ -31,7 +31,7 @@ from sdlc_forge.core.runner import Runner
 from sdlc_forge.core.vault import Vault
 from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import Environment, Project
-from sdlc_forge.services import containers, sshremote
+from sdlc_forge.services import bluegreen, containers, sshremote
 from sdlc_forge.services import environments as envs
 from sdlc_forge.services.projects import ensure_ignored
 
@@ -80,6 +80,21 @@ class Provider:
     async def restore(self, src: Path) -> dict[str, Any]:
         raise NotImplementedError
 
+    # -- rollout strategies (optional) ------------------------------------------------------------------
+    #: the deploy strategies this provider carries out; others fall back to the first one
+    strategies: tuple[str, ...] = ("recreate",)
+
+    def effective_strategy(self, requested: str) -> str:
+        return requested if requested in self.strategies else self.strategies[0]
+
+    async def finalize(self, version: str) -> dict[str, Any]:
+        """After a healthy start and a passing smoke test: e.g. analyse and promote a canary."""
+        return {"ok": True, "skipped": True}
+
+    async def revert(self, version: str) -> dict[str, Any]:
+        """Automatic rollback to ``version`` (the last healthy one) after a failed deploy."""
+        return await self.up(version)
+
     # -- shared helpers -----------------------------------------------------------------------------------
     def _backup_path(self) -> tuple[str, Path]:
         """A new, unused file name: two dumps in the same second (e.g. restore's safety backup right after the
@@ -105,6 +120,7 @@ class ComposeProvider(Provider):
 
     name = "compose"
     features = frozenset({"sidecars", "dast"})
+    strategies = ("recreate", "blue-green")
 
     async def compose(self, *args: str, timeout: float = 900, confirmed: bool = False) -> Any:
         return await envs.compose(
@@ -134,9 +150,13 @@ class ComposeProvider(Provider):
         return {}  # built on this engine already
 
     async def _render(self, version: str | None) -> None:
+        if bluegreen.enabled(self.env):
+            bluegreen.generate(self.workspace, self.project)
         envs.render(self.s, self.vault, self.workspace, self.project, self.env.name, image_tag=version)
 
     async def up(self, version: str) -> dict[str, Any]:
+        if bluegreen.enabled(self.env):
+            return await bluegreen.up(self, version)
         await self._render(version)
         res = await self.compose("up", "-d", "--no-build", "--remove-orphans")
         if not res.ok:

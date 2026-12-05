@@ -1019,7 +1019,7 @@ def backup_schedule(
         'find /backups -maxdepth 1 -name "$${ENVIRONMENT}-*.dump" -mtime +$${KEEP_DAYS} -delete; '
         "sleep $${INTERVAL_SECONDS}; done"
     )
-    doc = {
+    doc: dict[str, Any] = {
         "services": {
             "backup": {
                 "image": POSTGRES_IMAGE,
@@ -1040,6 +1040,14 @@ def backup_schedule(
         },
         "networks": {"app": {"external": True, "name": "${APP_NETWORK:?render the environment first}"}},
     }
+    from sdlc_forge.services import offsite
+
+    env = envs.get_env(s, project, env_name)
+    companion = offsite.sidecar(env)
+    if companion is not None:  # copy each scheduled dump to the off-site bucket, with its retention
+        doc["services"]["offsite"] = companion
+        if "networks" in companion:
+            doc["networks"]["offsite"] = {"external": True, "name": offsite.MINIO_NETWORK}
     ensure_ignored(workspace.project_dir(project.slug))
     path = workspace.project_path(project.slug, "deploy/compose.backup.yaml")
     workspace.write_text(
@@ -1059,9 +1067,21 @@ def backup_schedule(
         "file": workspace.relative(path),
         **data["backups"][env_name],
         "rpo_hours": interval_hours,
+        "offsite": "scheduled dumps are copied to the off-site bucket every 5 minutes"
+        if companion is not None
+        else "not configured (offsite_configure)",
         "next": "backup_up starts the backup sidecar next to the running environment; dr_drill proves a "
         "backup restores",
     }
+
+
+def _backup_age_hours(src: Path) -> float:
+    """From the UTC stamp in the file name (a downloaded copy has a fresh mtime), else the file time."""
+    m = re.search(r"-(\d{8}-\d{6})(?:-\d+)?\.dump$", src.name)
+    if m:
+        taken = datetime.strptime(m.group(1), "%Y%m%d-%H%M%S").replace(tzinfo=UTC)
+        return max(0.0, (datetime.now(UTC) - taken).total_seconds() / 3600)
+    return (time.time() - src.stat().st_mtime) / 3600
 
 
 def _backups(workspace: Workspace, project: Project, env_name: str) -> list[Path]:
@@ -1088,14 +1108,36 @@ def _parse_counts(text: str) -> dict[str, int]:
 
 
 async def dr_drill(
-    s: Session, workspace: Workspace, runner: Runner, project: Project, env_name: str, backup: str | None
+    s: Session,
+    workspace: Workspace,
+    runner: Runner,
+    project: Project,
+    env_name: str,
+    backup: str | None,
+    *,
+    source: str = "local",
+    vault: Vault | None = None,
 ) -> dict[str, Any]:
     """Restore a backup into a throw-away PostgreSQL container and verify it: measures the restore time (RTO)
-    and the backup age (RPO), and compares table row counts with the live database when it is running."""
+    and the backup age (RPO), and compares table row counts with the live database when it is running.
+    ``source="offsite"`` first downloads the dump from the off-site bucket (the disaster case: this machine's
+    copies are gone)."""
     _compose_env(env_name)
-    candidates = _backups(workspace, project, env_name)
-    if backup:
-        candidates = [p for p in candidates if p.name == backup.rsplit("/", 1)[-1]]
+    download_s: float | None = None
+    if source == "offsite":
+        from sdlc_forge.services import offsite
+
+        if vault is None:
+            raise SDLCError("an off-site drill needs the vault")
+        t0 = time.monotonic()
+        candidates = [await offsite.fetch(s, vault, workspace, runner, project, env_name, backup)]
+        download_s = round(time.monotonic() - t0, 1)
+    elif source == "local":
+        candidates = _backups(workspace, project, env_name)
+        if backup:
+            candidates = [p for p in candidates if p.name == backup.rsplit("/", 1)[-1]]
+    else:
+        raise SDLCError("source is local or offsite")
     if not candidates:
         raise SDLCError(f"no {env_name} backup to drill with; run db_backup_env (or backup_schedule) first")
     src = candidates[0]
@@ -1104,8 +1146,10 @@ async def dr_drill(
     name = f"{project.slug}-dr-{time.strftime('%Y%m%d%H%M%S')}"
     steps: list[dict[str, Any]] = []
     started = time.monotonic()
-    result: dict[str, Any] = {"env": env_name, "backup": workspace.relative(src)}
-    age_h = (time.time() - src.stat().st_mtime) / 3600
+    result: dict[str, Any] = {"env": env_name, "backup": workspace.relative(src), "source": source}
+    if download_s is not None:
+        result["download_seconds"] = download_s
+    age_h = _backup_age_hours(src)
 
     async def docker(*args: str, timeout: float = 300) -> Any:
         return await runner.run(["docker", *args], cwd=root, timeout=timeout)
@@ -1226,7 +1270,8 @@ async def dr_drill(
     )
     data = load(workspace, project)
     record = {
-        k: result.get(k) for k in ("at", "env", "backup", "ok", "rto_seconds", "rpo_hours", "alembic_version")
+        k: result.get(k)
+        for k in ("at", "env", "backup", "source", "ok", "rto_seconds", "rpo_hours", "alembic_version")
     }
     record["tables"] = len(result.get("tables") or {})
     data["dr_drills"] = [*data["dr_drills"], record][-20:]

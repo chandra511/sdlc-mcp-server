@@ -16,7 +16,7 @@ from sdlc_forge.core.runner import Runner
 from sdlc_forge.core.vault import Vault
 from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import Build, Deployment, Environment, Project
-from sdlc_forge.services import containers, providers
+from sdlc_forge.services import containers, offsite, providers
 from sdlc_forge.services import environments as envs
 from sdlc_forge.services.common import to_dict
 
@@ -111,18 +111,6 @@ def _step(dep: Deployment, name: str, ok: bool, **detail: Any) -> None:
     ]
 
 
-async def _start(
-    s: Session,
-    vault: Vault,
-    workspace: Workspace,
-    runner: Runner,
-    project: Project,
-    env: Environment,
-    version: str,
-) -> dict[str, Any]:
-    return await providers.get(s, vault, workspace, runner, project, env).up(version)
-
-
 async def deploy(
     s: Session,
     vault: Vault,
@@ -144,26 +132,27 @@ async def deploy(
     # images are always built on this machine (build once); the provider ships them to its target
     await containers._docker_ready(runner, workspace.project_dir(project.slug))
     version = version or project.version
-    strategy = (env.config or {}).get("deploy_strategy", "recreate")
+    requested = (env.config or {}).get("deploy_strategy", "recreate")
+    strategy = provider.effective_strategy(requested)
     previous = _latest(s, env)
     dep = Deployment(
         project_id=project.id,
         environment_id=env.id,
         version=version,
-        strategy="recreate",
+        strategy=strategy,
         status="running",
         steps=[],
         promoted_from=promoted_from,
     )
     s.add(dep)
     s.flush()
-    if strategy != "recreate":
+    if strategy != requested:
         _step(
             dep,
             "strategy",
             True,
-            note=f"{strategy} requested; the {env.provider} provider uses its own rollout "
-            "(compose recreates containers with a short downtime) and relies on automatic rollback",
+            note=f"{requested} requested; the {env.provider} provider does not support it and uses "
+            f"{strategy} (with automatic rollback)",
         )
     # promotions deploy the exact image ids the source environment tested, whatever HEAD is now
     images = await ensure_images(s, workspace, runner, project, version, check_source=not expected_images)
@@ -195,18 +184,29 @@ async def deploy(
             backup = await provider.backup(start_db=True)
             dep.backup = backup["file"]
             _step(dep, "backup", True, file=backup["file"])
+            copied = await offsite.after_backup(s, vault, workspace, runner, project, env, backup["file"])
+            if copied is not None:
+                _step(dep, "offsite", copied["ok"], **{k: v for k, v in copied.items() if k != "ok"})
         except SDLCError as exc:
             _step(dep, "backup", False, error=str(exc))
             if env.protected:
                 dep.status = "failed"
                 s.flush()
                 raise SDLCError(f"pre-deploy backup of {env_name} failed, deploy stopped: {exc}") from exc
-    health = await _start(s, vault, workspace, runner, project, env, version)
+    health = await provider.up(version)
     _step(dep, "start", health["healthy"], **{k: v for k, v in health.items() if k != "services"})
     smoke: dict[str, Any] = {"ok": False}
     if health["healthy"]:
         smoke = testing.smoke(s, workspace, procs, project, base_url=env.url)
         _step(dep, "smoke", smoke["ok"], failed=[c["check"] for c in smoke["checks"] if not c["ok"]])
+    if health["healthy"] and smoke["ok"]:
+        # canary: analyse the new pods' metrics, then promote; other strategies have nothing left to do
+        final = await provider.finalize(version)
+        if not final.get("skipped"):
+            _step(dep, "promote", final["ok"], **{k: v for k, v in final.items() if k != "ok"})
+        if not final["ok"]:
+            smoke = {**smoke, "ok": False}
+            health = {**health, "reason": final.get("reason") or "canary analysis failed"}
     dep.health = {"services": health.get("services", []), "smoke_ok": smoke.get("ok")}
     if health["healthy"] and smoke["ok"]:
         dep.status = "healthy"
@@ -239,16 +239,25 @@ async def deploy(
         out["rollback"] = "nothing to roll back to (first deployment); the environment is left as it is"
         s.flush()
         return out
-    back = await _start(s, vault, workspace, runner, project, env, previous.version)
+    # blue-green switches back to the color still running it, canary drops the canary, helm rolls back its
+    # release, recreate/rolling start the previous version again
+    back = await provider.revert(previous.version)
     rb = Deployment(
         project_id=project.id,
         environment_id=env.id,
         version=previous.version,
         images=previous.images,
-        strategy="recreate",
+        strategy=strategy,
         status="failed",
         rollback_of=dep.id,
-        steps=[{"step": "rollback", "ok": back["healthy"], "to_version": previous.version}],
+        steps=[
+            {
+                "step": "rollback",
+                "ok": back["healthy"],
+                "to_version": previous.version,
+                **{k: v for k, v in back.items() if k in ("bluegreen", "canary", "helm", "reason")},
+            }
+        ],
         finished_at=datetime.now(UTC),
     )
     s.add(rb)
@@ -366,7 +375,11 @@ async def db_backup(
     start_db: bool = False,
 ) -> dict[str, Any]:
     env = envs.get_env(s, project, env_name)
-    return await providers.get(s, vault, workspace, runner, project, env).backup(start_db=start_db)
+    out = await providers.get(s, vault, workspace, runner, project, env).backup(start_db=start_db)
+    copied = await offsite.after_backup(s, vault, workspace, runner, project, env, out["file"])
+    if copied is not None:
+        out["offsite"] = copied
+    return out
 
 
 async def db_restore(
