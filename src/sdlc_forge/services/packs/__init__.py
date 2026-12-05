@@ -13,6 +13,7 @@ from sdlc_forge.core.errors import SDLCError
 from sdlc_forge.db.models import Project
 from sdlc_forge.services.packs.base import BackendPack, CiProfile, Command, Design, GovernanceMarker, ToolRun
 from sdlc_forge.services.packs.django import DjangoPack
+from sdlc_forge.services.packs.express import ExpressPack
 from sdlc_forge.services.packs.fastapi import FastApiPack
 
 __all__ = [
@@ -28,7 +29,7 @@ __all__ = [
     "pack_for_framework",
 ]
 
-BACKEND_PACKS: dict[str, BackendPack] = {p.framework: p for p in (FastApiPack(), DjangoPack())}
+BACKEND_PACKS: dict[str, BackendPack] = {p.framework: p for p in (FastApiPack(), DjangoPack(), ExpressPack())}
 DEFAULT_BACKEND = "fastapi"
 
 

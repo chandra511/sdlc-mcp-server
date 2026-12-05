@@ -19,4 +19,8 @@ export default tseslint.config(
     files: ["src/db/cli.ts", "src/seed.ts", "src/server.ts"],
     rules: { "no-console": "off" },
   },
+  {
+    files: ["tests/**/*.ts"],
+    rules: { "@typescript-eslint/no-explicit-any": "off", "@typescript-eslint/no-non-null-assertion": "off" },
+  },
 );

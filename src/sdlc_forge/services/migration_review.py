@@ -5,6 +5,7 @@ Flags operations that lose data, fail on non-empty tables, lock or break a runni
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 from typing import Any
 
@@ -363,3 +364,159 @@ def review_django_source(source: str, filename: str = "<migration>") -> dict[str
 
 def review_django_file(path: Path) -> dict[str, Any]:
     return review_django_source(path.read_text(encoding="utf-8"), path.name)
+
+
+# ---- Knex migrations (Express pack) ------------------------------------------------------------------
+
+_KNEX_TABLE = re.compile(r"knex\.schema\.(createTable|dropTable|alterTable|renameTable)\(\s*\"([^\"]+)\"")
+_KNEX_STEP = re.compile(r"^\s*t\.(\w+)\((.*)\);?\s*$")
+
+
+def _knex_up(source: str) -> list[tuple[int, str]]:
+    """(line number, text) of the body of ``export async function up(knex)``."""
+    lines = source.splitlines()
+    out: list[tuple[int, str]] = []
+    inside = False
+    depth = 0
+    for no, line in enumerate(lines, 1):
+        if not inside:
+            if re.match(r"\s*export\s+async\s+function\s+up\s*\(", line):
+                inside = True
+                depth = line.count("{") - line.count("}")
+            continue
+        depth += line.count("{") - line.count("}")
+        if depth <= 0:
+            break
+        out.append((no, line))
+    return out
+
+
+def review_knex_source(source: str, filename: str = "<migration>") -> dict[str, Any]:
+    """Static safety review of a Knex migration as rendered by the Express pack (one schema-builder call per
+    line inside ``export async function up(knex)``)."""
+    findings: list[dict[str, Any]] = []
+    ops = 0
+    table: str | None = None
+    mode: str | None = None
+    for no, line in _knex_up(source):
+        m = _KNEX_TABLE.search(line)
+        if m:
+            ops += 1
+            mode, table = m.group(1), m.group(2)
+            if mode == "dropTable":
+                findings.append(
+                    {
+                        "severity": "error",
+                        "rule": "drop-table",
+                        "line": no,
+                        "message": f"drops table {table} and all its data",
+                        "fix": "Back up first; prefer archiving, and drop the table in a later release.",
+                    }
+                )
+            elif mode == "renameTable":
+                findings.append(
+                    {
+                        "severity": "warning",
+                        "rule": "rename-table",
+                        "line": no,
+                        "message": f"renames table {table}; the running app version breaks",
+                        "fix": "Deploy code that works with both names, or use a view during the switch.",
+                    }
+                )
+            continue
+        if "knex.raw(" in line or "knex.schema.raw(" in line:
+            ops += 1
+            findings.append(
+                {
+                    "severity": "info",
+                    "rule": "raw-sql",
+                    "line": no,
+                    "message": "runs raw SQL; review it by hand",
+                    "fix": "Make sure it is idempotent and undone by down().",
+                }
+            )
+            continue
+        step = _KNEX_STEP.match(line)
+        if not step or mode != "alterTable":
+            continue
+        ops += 1
+        method, rest = step.group(1), step.group(2)
+        col = re.match(r"\s*\"([^\"]+)\"", rest)
+        target = f"{table}.{col.group(1)}" if col else str(table)
+        if method in ("dropColumn", "dropColumns"):
+            findings.append(
+                {
+                    "severity": "error",
+                    "rule": "drop-column",
+                    "line": no,
+                    "message": f"drops column {target}; its data is lost",
+                    "fix": "Expand/contract: stop using the column in one release, drop it in the next, after a "
+                    "backup.",
+                }
+            )
+        elif method == "renameColumn":
+            findings.append(
+                {
+                    "severity": "warning",
+                    "rule": "rename-column",
+                    "line": no,
+                    "message": f"renames column {target}; the running app version breaks",
+                    "fix": "Add the new column, write both, migrate readers, then remove the old one.",
+                }
+            )
+        elif ".alter()" in line:
+            findings.append(
+                {
+                    "severity": "warning",
+                    "rule": "alter-field",
+                    "line": no,
+                    "message": f"alters column {target}; may change its type or nullability",
+                    "fix": "Check existing data fits the new type/nullability; on large tables this can lock "
+                    "writes.",
+                }
+            )
+        elif method in ("index", "unique"):
+            findings.append(
+                {
+                    "severity": "info",
+                    "rule": "create-index",
+                    "line": no,
+                    "message": f"creates an index on {table}; on a large PostgreSQL table this locks writes",
+                    "fix": "On a big table create the index CONCURRENTLY in a raw migration.",
+                }
+            )
+        elif method in ("dropIndex", "dropUnique"):
+            findings.append(
+                {
+                    "severity": "info",
+                    "rule": "drop-index",
+                    "line": no,
+                    "message": f"drops an index on {table}",
+                    "fix": "Check nothing relies on it (query performance, uniqueness).",
+                }
+            )
+        elif ".notNullable()" in line and ".defaultTo(" not in line and method != "increments":
+            findings.append(
+                {
+                    "severity": "error",
+                    "rule": "add-not-null-without-default",
+                    "line": no,
+                    "message": f"adds NOT NULL column {target} without a default; fails if the table has rows",
+                    "fix": "Add it nullable, backfill, then make it NOT NULL; or give it a default.",
+                }
+            )
+    counts = {sev: sum(1 for f in findings if f["severity"] == sev) for sev in ("error", "warning", "info")}
+    stem = filename.replace("\\", "/").rsplit("/", 1)[-1].removesuffix(".mjs")
+    return {
+        "file": filename,
+        "revision": stem,
+        "safe": counts["error"] == 0,
+        "destructive": counts["error"] > 0,
+        "counts": counts,
+        "operations": ops,
+        "findings": findings,
+    }
+
+
+def review_knex_file(path: Path) -> dict[str, Any]:
+    return review_knex_source(path.read_text(encoding="utf-8"), path.name)

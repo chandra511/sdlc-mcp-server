@@ -347,9 +347,11 @@ def append_stubs(
     header: str,
     dry_run: bool,
     defined: str = r"^def {name}\(",
+    gap: str = "\n\n",
 ) -> dict[str, Any]:
     """Shared by packs: refresh the import region of a hand-edited stub module and append stubs for
-    functions it does not define yet (``defined``: regex, with {name}, that finds an existing one)."""
+    functions it does not define yet (``defined``: regex, with {name}, that finds an existing one;
+    ``gap``: what goes before each stub, i.e. the blank lines the language's formatter wants)."""
     if path.exists():
         current = path.read_text(encoding="utf-8")
         merged = merge_regions(current, region) or current
@@ -358,10 +360,10 @@ def append_stubs(
             for fn, code in funcs
             if not re.search(defined.format(name=re.escape(fn)), current, re.M)
         ]
-        new = merged.rstrip("\n") + "\n" + "".join("\n\n" + code for _, code in missing)
+        new = merged.rstrip("\n") + "\n" + "".join(gap + code for _, code in missing)
     else:
         missing = funcs
-        new = header + "".join("\n\n" + code for _, code in funcs)
+        new = header + "".join(gap + code for _, code in funcs)
     if not dry_run and new != (path.read_text(encoding="utf-8") if path.exists() else None):
         workspace.write_text(path, new)
     return {"stubs_added": [fn for fn, _ in missing]}

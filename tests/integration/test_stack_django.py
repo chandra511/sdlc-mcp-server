@@ -153,7 +153,13 @@ async def test_django_backend_works_end_to_end(app: App) -> None:
         assert lint["backend"]["errors"] == 0 and lint["backend"]["problems"] == 0, lint
         assert (await call(c, "quality_typecheck", project=slug))["backend"]["ok"]
         assert (await call(c, "sast_scan", project=slug))["ok"]
-        assert (await call(c, "smoke_test", project=slug))["ok"]
+        # on its own port so a busy 8765 on the host does not matter
+        started = await call(c, "backend_run", project=slug, port=18766)
+        assert started["healthy"], started
+        try:
+            assert (await call(c, "smoke_test", project=slug))["ok"]
+        finally:
+            await call(c, "backend_stop", project=slug)
 
         # A destructive change is caught by review and needs confirmation to apply; then it rolls back.
         await call(

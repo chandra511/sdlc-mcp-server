@@ -16,27 +16,29 @@ It is the start of the guide for extension authors.
 | `fastapi-postgres-api` | `fastapi` | none |
 | `django-react-postgres` | `django`: Django 5.2, Django REST framework, Django migrations | React + Vite + TypeScript |
 | `django-postgres-api` | `django` | none |
+| `express-react-postgres` | `express`: Express 5 + TypeScript, Knex, zod | React + Vite + TypeScript |
+| `express-postgres-api` | `express` | none |
 
 `project_create(stack_preset=...)` stores the preset in `project.stack`. The backend pack is
 `project.stack["backend"]["framework"]`. Projects created before packs existed have no framework and use
 `fastapi`. `stack_presets_list` shows every preset.
 
-## The two backend packs side by side
+## The backend packs side by side
 
-Both packs generate the **same HTTP contract** from the same design. The same React frontend, smoke test,
-OpenAPI drift check and acceptance stubs work with either one.
+All packs generate the **same HTTP contract** from the same design. The same React frontend, smoke test,
+OpenAPI drift check and acceptance stubs work with any of them.
 
-| | `fastapi` | `django` |
-|---|---|---|
-| Models | SQLAlchemy 2.0 declarative (`app/models/`) | Django models (`app/models/`), same table and index names |
-| Validation | Pydantic schemas `{Entity}Create/Update/Read/List` | DRF serializers `{Entity}CreateSerializer`…, components named `{Entity}Create`… |
-| Routes | `APIRouter` with designed paths and operation ids | `Router` decorators (`app/api/routing.py`) over generated DRF `APIView`s, one per path |
-| Live OpenAPI | FastAPI's `/openapi.json` | drf-spectacular at `/openapi.json` (designed operations only) |
-| Migrations | Alembic, `backend/migrations/versions/` | `manage.py makemigrations/migrate`, `backend/app/migrations/` |
-| Migration review | Alembic `op.*` rules | `migrations.*` operation rules (`review_django_source`) |
-| Dev server | `uvicorn app.main:app` | `manage.py runserver` |
-| Container | gunicorn + uvicorn workers, non-root, read-only root fs | gunicorn (gthread) with `app.wsgi`, non-root, read-only root fs |
-| Tests | pytest + TestClient, SQLite in memory or `TEST_DATABASE_URL` | pytest-django + a JSON client with the same call shape |
+| | `fastapi` | `django` | `express` |
+|---|---|---|---|
+| Models | SQLAlchemy 2.0 declarative (`app/models/`) | Django models (`app/models/`), same table and index names | zod schemas in `src/models/<entity>.ts` plus table metadata; tables in `src/db/schema.json` |
+| Validation | Pydantic schemas `{Entity}Create/Update/Read/List` | DRF serializers `{Entity}CreateSerializer`…, components named `{Entity}Create`… | zod 4 `{Entity}Create/Update/Read/List`, registered as named components |
+| Routes | `APIRouter` with designed paths and operation ids | `Router` decorators (`app/api/routing.py`) over generated DRF `APIView`s, one per path | a small typed `Router` (`src/api/routing.ts`): `router.get("/path", {operationId, ...}, handler)` |
+| Live OpenAPI | FastAPI's `/openapi.json` | drf-spectacular at `/openapi.json` (designed operations only) | built from the routers and `z.toJSONSchema` at `/openapi.json` |
+| Migrations | Alembic, `backend/migrations/versions/` | `manage.py makemigrations/migrate`, `backend/app/migrations/` | Knex ESM migrations `backend/migrations/NNNN_name.mjs`, made by diffing `schema.snapshot.json` against `src/db/schema.json` |
+| Migration review | Alembic `op.*` rules | `migrations.*` operation rules (`review_django_source`) | `knex.schema` call rules (`review_knex_source`) |
+| Dev server | `uvicorn app.main:app` | `manage.py runserver` | `tsx src/server.ts` |
+| Container | gunicorn + uvicorn workers, non-root, read-only root fs | gunicorn (gthread) with `app.wsgi`, non-root, read-only root fs | multi-stage Node 22 build, `node dist/server.js`, non-root, read-only root fs |
+| Tests | pytest + TestClient, SQLite in memory or `TEST_DATABASE_URL` | pytest-django + a JSON client with the same call shape | vitest + supertest, SQLite in memory (better-sqlite3) or `TEST_DATABASE_URL` |
 
 Common to both:
 
@@ -51,10 +53,11 @@ Common to both:
   with request ids, and security headers (HSTS outside dev).
 - **Configuration** uses the same environment variables: `ENVIRONMENT`, `DATABASE_URL` (SQLAlchemy-style
   URLs, including `postgresql+psycopg://`), `SECRET_KEY`, `CORS_ORIGINS` (JSON list), `LOG_LEVEL`. The
-  Django pack also reads `ALLOWED_HOSTS`. Port 8000.
+  Django pack also reads `ALLOWED_HOSTS`; the Express pack also reads `REDIS_URL` (lockout). Port 8000.
 - **Regeneration**: generated files are owned by SDLC Forge and recorded in a hash manifest, so a
-  hand-edited file is reported as a conflict, not overwritten. Services (`app/services/<entity>.py`) and
-  custom endpoints (`app/api/v1/custom.py`, 501 stubs) are yours. Only their import region is refreshed,
+  hand-edited file is reported as a conflict, not overwritten. Services (`app/services/<entity>.py`,
+  `src/services/<entity>.ts`) and custom endpoints (`app/api/v1/custom.py`, `src/api/v1/custom.ts`, 501
+  stubs) are yours. Only their import region is refreshed,
   and new stubs are appended.
 
 ### Notes on the Django pack
@@ -69,6 +72,22 @@ Common to both:
   `zero`), `-N`, or a migration name.
 - Path parameters are validated like bodies. A bad int or UUID returns 422 with `loc: ["path", name]`.
 
+### Notes on the Express pack
+
+- TypeScript (strict) on Node 22, ESM. Express 5, Knex (pg in production, better-sqlite3 for dev and tests),
+  zod 4, jose (HS256), @node-rs/argon2, pino, prom-client, ioredis for the shared lockout counter.
+- `DATABASE_URL` takes the same SQLAlchemy-style URLs as the Python packs (`postgresql+psycopg://...`,
+  `sqlite:///./dev.db`); `src/db/knex.ts` translates them.
+- Migrations: `src/db/schema.json` is the generated table spec, and `migrations/schema.snapshot.json` is the
+  spec the migrations produce. `db_migration_create` diffs the two and writes a `.mjs` migration with `up`
+  and `down`; `src/db/cli.ts` (`make`, `up`, `down`, `status`) is what the db_* tools, the container and CI
+  run. Until the first migration exists, tests build the schema from `schema.json`.
+- Ownership, roles, m2m `<x>_ids` fields, soft delete and timestamps live in the shared `CrudService`
+  (`src/services/base.ts`); per-entity services extend it.
+- Generated code is Prettier- and ESLint-clean (typescript-eslint strict, eslint-plugin-security for SAST),
+  so `quality_format`, `quality_lint`, `quality_typecheck` (tsc) and `sast_scan` pass on a fresh project.
+  `dependency_audit` runs `npm audit`; the SBOM, licence and update reports read `package-lock.json`.
+
 ## How a pack plugs in
 
 ```
@@ -76,6 +95,9 @@ services/packs/
   base.py      BackendPack (ABC), Command, Design, GovernanceMarker
   fastapi.py   FastApiPack
   django.py    DjangoPack
+  python.py    PythonBackendPack: shared toolchain of the Python packs (venv, pytest, ruff, mypy, bandit)
+  node.py      NodeBackendPack: shared toolchain of Node packs (npm, vitest, eslint, prettier, tsc)
+  express.py   ExpressPack
   __init__.py  BACKEND_PACKS registry, backend_pack(project)
 templates/backend-<name>/   Jinja templates for the pack's static files
 services/codegen_<name>.py  builders for the design-driven files (optional, by convention)
@@ -93,7 +115,12 @@ Shared code calls the pack and never branches on the framework:
 | `services/governance.py` | `governance` markers (compliance evidence) |
 | `services/gate_evidence.py` | `migration_files`, `review_file` (migrations-reviewed gate) |
 | `services/testing.py` | `acceptance_imports`, `acceptance_fixtures` |
-| `services/frontend.py` | `e2e_commands` (Playwright's backend starter) |
+| `services/frontend.py` | `e2e_commands`, `e2e_runtime_js` (Playwright's backend starter) |
+| `services/quality.py`, `services/security.py` | `lint_tool`, `complexity_tool`, `format_commands`, `format_summary`, `typecheck_tool`, `sast_tool`, `audit_tool` |
+| `services/backend.py` (install, test), `services/dbtools.py` (seed) | `runtime`, `install`, `test_command`, `coverage_percent`, `seed_command`, `script_args` |
+| SBOM, licence and update reports | `ecosystem`, `installed_packages`, `outdated_command` |
+| `api_validate` (drift without importing the app) | `route_scan` |
+| `testing_load`, CI generation | `load_test_script`, `ci` (`CiProfile`) |
 
 ### The interface
 
@@ -107,9 +134,14 @@ Class attributes:
 | `container_migrate` | Command the image runs to migrate (compose and Kubernetes) |
 | `ci_migrate` | Shell step that migrates `$TEST_DATABASE_URL` in CI |
 | `schema_version_sql` | SQL that prints the schema version of a restored database |
-| `openapi_export_script` | Python run in the venv; writes the live OpenAPI JSON to `argv[1]` |
+| `openapi_export_script` | Script (run with `script_args`) that writes the live OpenAPI JSON to `argv[1]` |
 | `query_script` | Read-only SQL runner for `db_query` (`argv`: url, sql, limit; prints JSON) |
 | `acceptance_imports`, `acceptance_fixtures` | Header and fixture signature for acceptance-test stubs |
+| `migration_glob` | File pattern of migration scripts (`*.py`, `*.mjs`) |
+| `route_scan` | `(glob, regex)` finding `router.<method>("<path>"` registrations for `api_validate` |
+| `ecosystem`, `script_suffix` | `pypi` or `npm`; suffix of helper scripts SDLC Forge writes (`.py`, `.mjs`) |
+| `load_test_script` | Load generator for `testing_load` |
+| `ci` | `CiProfile`: runtime setup, install, lint, typecheck, test, security steps for GitHub Actions and GitLab CI |
 | `governance` | `{control: GovernanceMarker(path, needle)}` for `authentication`, `lockout`, `refresh`, `passwords`, `headers`, `validation`, `errors`, `logging` |
 
 Methods:
@@ -130,21 +162,32 @@ Methods:
 | `pending(backend, current)` | Migration files not yet applied |
 | `no_changes(output)` | True when autogenerate found nothing to do |
 | `revision_of(path)`, `review_file(path)` | Revision id of a file; static safety review (`safe`, `destructive`, `findings`) |
+| `runtime(backend)` | Program for every `Command` (venv python, or `node`); None until installed |
+| `install(runner, backend, upgrade=)` | Installs the backend with its dev tools |
+| `script_args(script, *args)` | Arguments that run a helper script (`node` packs use tsx) |
+| `test_command(...)`, `coverage_percent(...)` | Runs the suite writing JUnit XML; reads total line coverage |
+| `seed_command(count)` | Inserts development seed data |
+| `lint_tool`, `complexity_tool`, `typecheck_tool`, `sast_tool`, `audit_tool` | `ToolRun`s: command, tool name and output format parsed by `services/toolparse.py` |
+| `format_commands(check=)`, `format_summary(...)` | Formatter commands and their parsed result |
+| `installed_packages(...)`, `outdated_command()` | Dependency inventory and update check |
+| `acceptance_stub(key, title, story, criteria)` | Skipped acceptance tests for one story |
 | `describe()` | Summary for tool output |
 
-A `Command` is `python <args>` run with the backend's virtualenv in `backend/`, plus extra environment
-variables. It goes through the Runner, so it keeps the allowlist, timeouts, output redaction and audit log.
+A `Command` is `<runtime> <args>` run in `backend/` (the virtualenv's python, or node), or an allowlisted
+`program` such as `npm`, plus extra environment variables. It goes through the Runner, so it keeps the allowlist, timeouts, output redaction and audit log.
 
 ## Writing a new backend pack
 
 1. **Templates.** Add `src/sdlc_forge/templates/backend-<name>/`. Use `.j2` files for anything that needs
    the context. Include the Dockerfile (non-root, read-only root filesystem, a `HEALTHCHECK` on `/healthz`),
-   a `pyproject.toml` with the dev tools the quality gates run (`ruff`, `mypy`, `bandit`, `pip-audit`,
-   `pytest`, `pytest-cov`), `.env.example` and the test fixtures.
+   the dependency manifest with the dev tools the quality gates run (for Python: `ruff`, `mypy`, `bandit`,
+   `pip-audit`, `pytest`, `pytest-cov`; for Node: eslint, prettier, typescript, vitest), `.env.example` and
+   the test fixtures.
 2. **Design builders.** Generate models, validation and routes from `Design`. Reuse
    `codegen_python.classify`, `module_name`, `assoc_table`, `ident` and the `TestFlavor` CRUD test bodies
    (`build_entity_tests(..., flavor=...)`) so names and tests match the other packs.
-3. **Pack class.** Subclass `BackendPack`, fill in every attribute and method, then register an instance in
+3. **Pack class.** Subclass `PythonBackendPack` or `NodeBackendPack` (they implement the toolchain hooks) or
+   `BackendPack`, fill in every attribute and method, then register an instance in
    `BACKEND_PACKS` in `services/packs/__init__.py`.
 4. **Preset.** Add one or more entries to `STACK_PRESETS` in `services/projects.py`, with
    `"backend": {"framework": "<name>", ...}`.
@@ -157,6 +200,9 @@ variables. It goes through the Runner, so it keeps the allowlist, timeouts, outp
    does: install, migrate, run the generated suite (coverage at least 80%), OpenAPI in sync, lint, type check
    and SAST clean, and a destructive migration gated. Then deploy with compose and run the smoke test. Add
    unit tests for migration commands and the review rules (`tests/unit/test_stack_packs.py`).
+7. **Custom endpoints.** `write_custom` can reuse `packs.fastapi.append_stubs(path, stubs, defined=, gap=)`:
+   it refreshes the import region and appends missing stubs (`gap` is the blank space between them, `"\n"`
+   for Prettier-formatted TypeScript).
 
 Frontend packs are not pluggable yet: the React + Vite pack is the only one, and it gets the backend's
 commands through `e2e_commands`. A second frontend (for example Next.js) would follow the same pattern with
