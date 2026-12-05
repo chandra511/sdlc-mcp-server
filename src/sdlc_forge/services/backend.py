@@ -1,4 +1,7 @@
-"""FastAPI backend: scaffold, generate code from the design, auth, install, test, run, contract check."""
+"""Generated backend: scaffold, generate code from the design, auth, install, test, run, contract check.
+
+The framework-specific parts (templates, code builders, run and migration commands) live in the project's
+backend pack (services.packs); this module validates the design and drives the pack."""
 
 from __future__ import annotations
 
@@ -12,55 +15,17 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from sdlc_forge.core.codegen import CodeWriter, GenFile, merge_regions
+from sdlc_forge.core.codegen import CodeWriter, GenFile
 from sdlc_forge.core.errors import SDLCError
 from sdlc_forge.core.processes import ProcessManager
 from sdlc_forge.core.runner import Runner
-from sdlc_forge.core.templates import render
 from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import ApiEndpoint, DataEntity, Environment, Project
-from sdlc_forge.services import api, datamodel
+from sdlc_forge.services import api, datamodel, packs
 from sdlc_forge.services import codegen_python as cg
+from sdlc_forge.services.packs import BackendPack
 
-PACK = "backend-fastapi"
 BACKEND = "backend"
-STATIC: list[tuple[str, str, str]] = [
-    # (template, output path under backend/, mode)
-    ("pyproject.toml.j2", "pyproject.toml", "owned"),
-    ("env.example.j2", ".env.example", "owned"),
-    ("alembic.ini.j2", "alembic.ini", "owned"),
-    ("migrations/env.py.j2", "migrations/env.py", "owned"),
-    ("Dockerfile.j2", "Dockerfile", "owned"),
-    ("dockerignore.j2", ".dockerignore", "owned"),
-    ("app/main.py.j2", "app/main.py", "owned"),
-    ("app/core/config.py.j2", "app/core/config.py", "owned"),
-    ("app/core/logging.py.j2", "app/core/logging.py", "owned"),
-    ("app/core/errors.py.j2", "app/core/errors.py", "owned"),
-    ("app/db/base.py.j2", "app/db/base.py", "owned"),
-    ("app/db/session.py.j2", "app/db/session.py", "owned"),
-    ("app/repositories/base.py.j2", "app/repositories/base.py", "owned"),
-    ("app/services/base.py.j2", "app/services/base.py", "owned"),
-    ("app/api/deps.py.j2", "app/api/deps.py", "owned"),
-    ("app/api/health.py.j2", "app/api/health.py", "owned"),
-    ("app/core/metrics.py.j2", "app/core/metrics.py", "owned"),
-    ("tests/conftest.py.j2", "tests/conftest.py", "owned"),
-    ("tests/test_health.py.j2", "tests/test_health.py", "owned"),
-    ("tests/test_migrations.py.j2", "tests/test_migrations.py", "owned"),
-]
-PACKAGES = [
-    "app",
-    "app/core",
-    "app/db",
-    "app/models",
-    "app/schemas",
-    "app/repositories",
-    "app/services",
-    "app/api",
-    "app/api/v1",
-    "tests",
-    "tests/api",
-]
-BACKEND_GITIGNORE = ".venv/\n.env\n*.db\n*.db-journal\n.pytest_cache/\n.coverage\nhtmlcov/\n"
 HEALTH_ENDPOINTS = [
     {
         "method": "GET",
@@ -118,6 +83,11 @@ def require_scaffold(project: Project) -> dict[str, Any]:
     return be
 
 
+def pack(project: Project) -> BackendPack:
+    """The backend pack (framework) of a project."""
+    return packs.backend_pack(project)
+
+
 def backend_dir(workspace: Workspace, project: Project) -> Path:
     return workspace.project_path(project.slug, BACKEND)
 
@@ -152,66 +122,11 @@ def _user_entity(entities: list[DataEntity]) -> DataEntity | None:
 
 def _ctx(project: Project, entities: list[DataEntity]) -> dict[str, Any]:
     be = backend_state(project)
-    user = _user_entity(entities)
-    auth = be.get("auth") == "jwt"
-    needs_argon2 = auth or any(any(datamodel.is_secret(f["name"]) for f in e.fields) for e in entities)
-    register_extra: list[str] = []
-    register_json = ""
-    if user is not None:
-        for f in user.fields:
-            if f["name"] in ("email", "password_hash", "role", "is_active") or datamodel.is_secret(f["name"]):
-                continue
-            if not f.get("nullable") and f.get("default") is None:
-                ann, args = cg.pyd_type(f)
-                field_args = f" = Field({', '.join(args)})" if args else ""
-                register_extra.append(f"{f['name']}: {ann}{field_args}")
-                register_json += f', "{f["name"]}": {cg._value(f, json_mode=True, unique_n="1")}'
-    return {
-        "name": project.name,
-        "slug": project.slug,
-        "version": project.version,
-        "auth": auth,
-        "needs_argon2": needs_argon2,
-        "default_db_url": be.get("dev_database_url")
-        or dev_database_url(be.get("db_engine", "sqlite"), project.slug),
-        "user_id_cast": "uuid.UUID" if user is not None and user.id_type == "uuid" else "int",
-        "user_soft_delete": bool(user is not None and user.soft_delete),
-        "register_extra_fields": register_extra,
-        "register_extra_json": register_json,
-    }
-
-
-def _static_files(ctx: dict[str, Any], ownership: str | None = None) -> list[GenFile]:
-    files = [GenFile(f"{BACKEND}/{out}", render(f"{PACK}/{tpl}", **ctx), mode) for tpl, out, mode in STATIC]  # type: ignore[arg-type]
-    # Record-ownership rules (app/services/base.py imports them); generate() fills them from the design.
-    files.append(GenFile(f"{BACKEND}/app/core/ownership.py", ownership or cg.build_ownership({})))
-    files.append(
-        GenFile(f"{BACKEND}/migrations/script.py.mako", render(f"{PACK}/migrations/script.py.mako"), "owned")
-    )
-    for pkg in PACKAGES:
-        files.append(GenFile(f"{BACKEND}/{pkg}/__init__.py", "", "once"))
-    files.append(GenFile(f"{BACKEND}/migrations/versions/.gitkeep", "", "once"))
-    files.append(GenFile(f"{BACKEND}/.gitignore", BACKEND_GITIGNORE, "owned"))
-    if ctx["needs_argon2"]:
-        files.append(
-            GenFile(f"{BACKEND}/app/core/passwords.py", render(f"{PACK}/app/core/passwords.py.j2", **ctx))
-        )
-    if ctx["auth"]:
-        files += [
-            GenFile(f"{BACKEND}/app/core/security.py", render(f"{PACK}/app/core/security.py.j2", **ctx)),
-            GenFile(f"{BACKEND}/app/api/v1/auth.py", render(f"{PACK}/app/api/v1/auth.py.j2", **ctx)),
-            GenFile(f"{BACKEND}/tests/test_auth.py", render(f"{PACK}/tests/test_auth.py.j2", **ctx)),
-        ]
-    return files
-
-
-def _fix_python_template(text: str) -> str:
-    # deps.py casts ids with uuid.UUID when the User id is a uuid
-    if "uuid.UUID(claims" in text and "import uuid" not in text:
-        text = text.replace(
-            "from __future__ import annotations\n", "from __future__ import annotations\n\nimport uuid\n", 1
-        )
-    return text
+    url = be.get("dev_database_url") or dev_database_url(be.get("db_engine", "sqlite"), project.slug)
+    ctx = pack(project).context(project, entities, default_db_url=url)
+    ctx.setdefault("auth", be.get("auth") == "jwt")
+    ctx.setdefault("default_db_url", url)
+    return ctx
 
 
 def _write_dev_env(workspace: Workspace, project: Project, ctx: dict[str, Any]) -> str | None:
@@ -242,7 +157,7 @@ def scaffold(
     if not dry_run:
         set_backend_state(
             project,
-            framework="fastapi",
+            framework=pack(project).framework,
             db_engine=db_engine,
             dev_database_url=url,
             dev_db_password=password if db_engine == "postgresql" else None,
@@ -252,7 +167,7 @@ def scaffold(
     entities = _entities(s, project)
     ctx = _ctx(project, entities)
     ctx["default_db_url"] = url if db_engine == "sqlite" else dev_database_url(db_engine, project.slug)
-    files = [GenFile(f.path, _fix_python_template(f.content), f.mode) for f in _static_files(ctx)]
+    files = pack(project).static_files(ctx)
     if db_engine == "postgresql":
         files.append(GenFile("deploy/compose.dev.yaml", _compose_dev(project, password), "owned"))
     report = CodeWriter(workspace, project.slug).write(files, dry_run=dry_run, force=force)
@@ -364,53 +279,29 @@ def generate(
                 f"endpoint roles {unknown_roles} are not values of User.role; add them to the enum"
             )
 
-    by_name = {e.name: e for e in entities}
     classified = cg.classify(endpoints, entities, auth)
-    ctx = _ctx(project, entities)
-    owners = cg.ownership_rules(entities, endpoints)
-    files = [
-        GenFile(f.path, _fix_python_template(f.content), f.mode)
-        for f in _static_files(ctx, cg.build_ownership(owners))
-    ]
-    assoc = cg.build_associations(entities)
-    if assoc:
-        files.append(GenFile(f"{BACKEND}/app/models/associations.py", assoc))
-    files.append(GenFile(f"{BACKEND}/app/models/__init__.py", cg.build_models_init(entities, bool(assoc))))
-    for e in entities:
-        mod = cg.module_name(e)
-        files += [
-            GenFile(f"{BACKEND}/app/models/{mod}.py", cg.build_model(e, by_name)),
-            GenFile(f"{BACKEND}/app/schemas/{mod}.py", cg.build_schema(e, by_name)),
-            GenFile(f"{BACKEND}/app/services/{mod}.py", cg.build_service(e, by_name), "once"),
-        ]
     role_default = None
     if role_field:
         role_default = role_field.get("default") or (role_field.get("enum_values") or [None])[0]
-    entity_modules = []
-    for name, routes in sorted(classified.crud.items()):
-        if not routes.all():
-            continue
-        ent = by_name[name]
-        router_mod = cg.ident(ent.table_name)
-        entity_modules.append(router_mod)
-        files.append(GenFile(f"{BACKEND}/app/api/v1/{router_mod}.py", cg.build_router(routes)))
-        files.append(
-            GenFile(
-                f"{BACKEND}/tests/api/test_{router_mod}.py",
-                cg.build_entity_tests(routes, by_name, role_default, owners.get(name) if auth else None),
-            )
-        )
-    files.append(GenFile(f"{BACKEND}/tests/factories.py", cg.build_factories(entities, by_name)))
-    files.append(GenFile(f"{BACKEND}/app/seed.py", cg.build_seed(entities, by_name)))
-    has_custom = bool(classified.custom)
-    files.append(
-        GenFile(f"{BACKEND}/app/api/router.py", cg.build_api_router(entity_modules, auth, has_custom))
+    bp = pack(project)
+    design = packs.Design(
+        project=project,
+        entities=entities,
+        endpoints=endpoints,
+        classified=classified,
+        auth=auth,
+        role_default=role_default,
+    )
+    # design_files() may replace a static placeholder (same path): the later file wins
+    files = list(
+        {f.path: f for f in bp.static_files(_ctx(project, entities)) + bp.design_files(design)}.values()
     )
 
     writer = CodeWriter(workspace, project.slug)
     rep = writer.write(files, dry_run=dry_run, force=force)
-    custom_result = _write_custom(workspace, project, classified.custom, entities, dry_run=dry_run)
+    custom_result = bp.write_custom(workspace, project, classified.custom, entities, dry_run=dry_run)
     out = rep.as_dict(include_diffs=dry_run)
+    out["framework"] = bp.framework
     out["endpoints"] = {
         "crud": {name: [k for k, _ in r.all()] for name, r in classified.crud.items()},
         "auth": [e.operation_id for e in classified.auth],
@@ -421,46 +312,11 @@ def generate(
     if not dry_run:
         set_backend_state(project, generated=True)
     out["ownership"] = {
-        name: {"owner_column": col, "bypass_roles": roles} for name, (col, roles) in owners.items()
+        name: {"owner_column": col, "bypass_roles": roles}
+        for name, (col, roles) in bp.ownership_rules(design).items()
     }
-    out["note"] = (
-        "Custom endpoints are 501 stubs in backend/app/api/v1/custom.py until implemented. "
-        "Business rules go in backend/app/services/<entity>.py (never overwritten). Records with an owner "
-        "(a reference to User) are visible only to their owner and to the roles in app/core/ownership.py."
-    )
+    out["note"] = bp.generate_note()
     return out
-
-
-def _write_custom(
-    workspace: Workspace,
-    project: Project,
-    custom: list[ApiEndpoint],
-    entities: list[DataEntity],
-    *,
-    dry_run: bool,
-) -> dict[str, Any]:
-    if not custom:
-        return {"stubs_added": []}
-    id_types = {f"{datamodel.snake(e.name)}_id": e.id_type for e in entities}
-    funcs, imports = [], set()
-    for ep in sorted(custom, key=lambda e: (e.path, e.method)):
-        code, imp = cg.custom_function(ep, id_types)
-        funcs.append((cg.ident(ep.operation_id), code))
-        imports |= imp
-    path = workspace.project_path(project.slug, f"{BACKEND}/app/api/v1/custom.py")
-    if path.exists():
-        current = path.read_text(encoding="utf-8")
-        merged = merge_regions(current, cg.custom_imports_region(imports)) or current
-        missing = [
-            (fn, code) for fn, code in funcs if not re.search(rf"^def {re.escape(fn)}\(", current, re.M)
-        ]
-        new = merged.rstrip("\n") + "\n" + "".join("\n\n" + code for _, code in missing)
-    else:
-        missing = funcs
-        new = cg.custom_header(imports) + "".join("\n\n" + code for _, code in funcs)
-    if not dry_run and new != (path.read_text(encoding="utf-8") if path.exists() else None):
-        workspace.write_text(path, new)
-    return {"stubs_added": [fn for fn, _ in missing]}
 
 
 # ---- auth ---------------------------------------------------------------------------------
@@ -790,7 +646,7 @@ def run(workspace: Workspace, procs: ProcessManager, project: Project, *, port: 
     url = f"http://127.0.0.1:{port}"
     proc = procs.start(
         f"{project.slug}:backend",
-        [str(py), "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(port)],
+        [str(py), *pack(project).run_args(port)],
         cwd=backend_dir(workspace, project),
         url=url,
     )
@@ -808,16 +664,7 @@ async def openapi_check(s: Session, workspace: Workspace, runner: Runner, projec
     require_scaffold(project)
     py = _require_venv(workspace, project)
     script = workspace.project_path(project.slug, ".sdlc/scripts/export_openapi.py")
-    workspace.write_text(
-        script,
-        (
-            "import json, sys\n"
-            "sys.path.insert(0, '.')\n"
-            "from app.main import app\n"
-            "with open(sys.argv[1], 'w', encoding='utf-8') as fh:\n"
-            "    json.dump(app.openapi(), fh, indent=2)\n"
-        ),
-    )
+    workspace.write_text(script, pack(project).openapi_export_script)
     out_file = workspace.project_path(project.slug, "docs/api/openapi.live.json")
     out_file.parent.mkdir(parents=True, exist_ok=True)
     res = await runner.run(

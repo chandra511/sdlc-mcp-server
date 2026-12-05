@@ -998,11 +998,31 @@ _COMPARABLE = {"string", "text", "integer", "bigint", "boolean", "enum", "email"
 _UPDATABLE = {"string", "text", "integer", "bigint", "boolean", "enum"}
 
 
+@dataclass(frozen=True)
+class TestFlavor:
+    """How a pack's generated API tests import and type the test client and database fixtures (the test
+    bodies are shared: client.get/post/patch/put/delete(url, json=, params=, headers=))."""
+
+    __test__ = False  # not a pytest test class
+
+    imports: builtins.list[str]
+    client_type: str
+    db_type: str
+
+
+FASTAPI_TESTS = TestFlavor(
+    imports=["from fastapi.testclient import TestClient", "from sqlalchemy.orm import Session"],
+    client_type="TestClient",
+    db_type="Session",
+)
+
+
 def build_entity_tests(
     routes: EntityRoutes,
     by_name: dict[str, DataEntity],
     user_roles_default: str | None,
     ownership: tuple[str, list[str]] | None = None,
+    flavor: TestFlavor = FASTAPI_TESTS,
 ) -> str:
     """Tests for one entity's CRUD endpoints. ``ownership`` (owner column, bypass roles) is given when auth is
     on and the entity has an owner: the tests then act as the owner and also prove other users get 404s."""
@@ -1050,7 +1070,7 @@ def build_entity_tests(
         return f"{fn}_payload(db{''.join(', ' + a for a in args)})"
 
     needs_headers_for = owner_col is not None or any(ep.roles for _, ep in routes.all())
-    fixtures = "client: TestClient, db: Session, auth_headers: dict[str, str]" + (
+    fixtures = f"client: {flavor.client_type}, db: {flavor.db_type}, auth_headers: dict[str, str]" + (
         ", headers_for: Callable[..., dict[str, str]]" if needs_headers_for else ""
     )
     m2m = datamodel.m2m_relations(ent, by_name) if routes.create or routes.update else []
@@ -1065,10 +1085,12 @@ def build_entity_tests(
         "",
         "from collections.abc import Callable  # noqa: F401",
         "",
-        "from fastapi.testclient import TestClient",
-        "from sqlalchemy.orm import Session",
-        "",
-        f"from tests.factories import {', '.join(sorted(factory_imports))}",
+        *[i for i in flavor.imports if not i.startswith("from tests")],
+        *([""] if any(not i.startswith("from tests") for i in flavor.imports) else []),
+        *sorted(
+            [f"from tests.factories import {', '.join(sorted(factory_imports))}"]
+            + [i for i in flavor.imports if i.startswith("from tests")]
+        ),
         "",
     ]
 

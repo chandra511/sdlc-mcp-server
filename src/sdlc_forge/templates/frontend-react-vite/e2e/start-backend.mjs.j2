@@ -15,11 +15,11 @@ const dbFile = join(backend, "e2e.db");
 rmSync(dbFile, { force: true });
 const env = { ...process.env, ENVIRONMENT: "test", DATABASE_URL: "sqlite:///./e2e.db", SECRET_KEY: "e2e-only-secret-key-0123456789abcdef" };
 
-for (const args of [["-m", "alembic", "upgrade", "head"], ["-m", "app.seed", "--count", "3", "--force"]]) {
+for (const args of [{{ e2e_migrate }}, ["-m", "app.seed", "--count", "3", "--force"]]) {
   const r = spawnSync(python, args, { cwd: backend, env, stdio: "inherit" });
   if (r.status !== 0) process.exit(r.status ?? 1);
 }
-const server = spawn(python, ["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", port], {
+const server = spawn(python, {{ e2e_serve }}, {
   cwd: backend,
   env,
   stdio: "inherit",

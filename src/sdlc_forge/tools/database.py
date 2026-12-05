@@ -18,10 +18,10 @@ def register(app: App) -> None:
 
     @ts.tool("database", title="Create a migration")
     async def db_migration_create(project: str, message: str, autogenerate: bool = True) -> dict[str, Any]:
-        """Create an Alembic migration. With autogenerate (default), the dev database is first brought to the
-        latest revision and the models are compared with it. The new script is reviewed for dangerous
-        operations (dropped tables/columns, NOT NULL without default, type changes, renames, missing
-        downgrade). If nothing changed, no file is written."""
+        """Create a migration (Alembic, or Django makemigrations). With autogenerate (default), the dev
+        database is first brought to the latest revision and the models are compared with it. The new
+        script is reviewed for dangerous operations (dropped tables/columns, NOT NULL without default, type
+        changes, renames, missing downgrade). If nothing changed, no file is written."""
         with app.db.session() as s:
             return await dbtools.migration_create(
                 s,

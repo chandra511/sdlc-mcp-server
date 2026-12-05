@@ -17,7 +17,7 @@ from sdlc_forge.core.processes import ProcessManager
 from sdlc_forge.core.runner import Runner
 from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import Environment, Project
-from sdlc_forge.services import containers
+from sdlc_forge.services import containers, packs
 from sdlc_forge.services import findings as fnd
 
 PY = "3.11"
@@ -45,7 +45,7 @@ def _gh_backend(project: Project) -> dict[str, Any]:
             {"run": "python -m pip install --upgrade pip setuptools && pip install -e '.[dev]'"},
             {"name": "Lint", "run": "ruff check ."},
             {"name": "Type-check", "run": "mypy app"},
-            {"name": "Migrations apply cleanly", "run": "alembic -x url=$TEST_DATABASE_URL upgrade head"},
+            {"name": "Migrations apply cleanly", "run": packs.backend_pack(project).ci_migrate},
             {
                 "name": "Tests with coverage",
                 "run": "pytest --junitxml=junit.xml --cov=app --cov-report=xml --cov-fail-under=80",
@@ -268,7 +268,7 @@ def gitlab_pipeline(project: Project) -> dict[str, Any]:
             },
             "before_script": ["cd backend", "pip install -e '.[dev]'"],
             "script": [
-                "alembic -x url=$TEST_DATABASE_URL upgrade head",
+                packs.backend_pack(project).ci_migrate,
                 "pytest --junitxml=junit.xml --cov=app --cov-report=xml --cov-fail-under=80",
             ],
             "artifacts": {"when": "always", "reports": {"junit": "backend/junit.xml"}},

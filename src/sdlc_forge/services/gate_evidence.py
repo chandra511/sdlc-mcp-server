@@ -208,18 +208,19 @@ def secrets_clean(s: Session, p: Project) -> tuple[bool, Any]:
 
 
 def migrations_reviewed(s: Session, p: Project) -> tuple[bool, Any]:
-    from sdlc_forge.services import migration_review
+    from sdlc_forge.services import packs
 
     root = POLICY.get("workspace_root")
     if "backend" not in _surfaces(p) or root is None:
         return True, {"detail": "no backend: not applicable"}
-    versions = Path(root) / p.slug / "backend" / "migrations" / "versions"
-    if not versions.is_dir() or not any(versions.glob("*.py")):
+    pack = packs.backend_pack(p)
+    files = pack.migration_files(Path(root) / p.slug / "backend")
+    if not files:
         return True, {"detail": "no migrations yet"}
     acknowledged = set(((p.stack or {}).get("backend") or {}).get("acknowledged_migrations") or [])
     risky = []
-    for f in sorted(versions.glob("*.py")):
-        r = migration_review.review_file(f)
+    for f in files:
+        r = pack.review_file(f)
         if r["destructive"] and r["revision"] not in acknowledged:
             risky.append(
                 f"{f.name}: " + "; ".join(x["message"] for x in r["findings"] if x["severity"] == "error")
