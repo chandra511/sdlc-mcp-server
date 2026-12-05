@@ -41,6 +41,7 @@ CATALOG: dict[str, str] = {
     "docs": "Documentation generation and docs site",
     "handover": "Client handover package, license report, training material",
     "governance": "Audit export, policies, compliance checklists",
+    "tracker": "Sync stories and defects with an external issue tracker (GitHub Issues)",
 }
 
 

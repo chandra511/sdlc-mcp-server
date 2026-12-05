@@ -7,6 +7,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from sdlc_forge.db.base import Base, IdMixin, TimestampMixin
 from sdlc_forge.db.models.requirements import Requirement, story_requirements
+from sdlc_forge.db.models.tracker import TrackedMixin
 
 
 class Epic(IdMixin, TimestampMixin, Base):
@@ -36,7 +37,7 @@ class Sprint(IdMixin, TimestampMixin, Base):
     committed_at_close: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
-class UserStory(IdMixin, TimestampMixin, Base):
+class UserStory(IdMixin, TimestampMixin, TrackedMixin, Base):
     __tablename__ = "user_stories"
     __table_args__ = (UniqueConstraint("project_id", "key", name="uq_user_stories_project_key"),)
 

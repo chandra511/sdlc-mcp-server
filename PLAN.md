@@ -175,7 +175,7 @@ Naming: `<domain>_<verb>`. Every tool has typed Pydantic input/output, supports 
 - `estimate_assist(story)` returns heuristics and historical velocity (the AI client makes the final call).
 - `risk_add / list / update`
 - `roadmap_generate(project)` builds a milestone timeline as Markdown + Mermaid gantt.
-- `tracker_sync(provider=github|jira)` is an optional two-way sync with an external tracker.
+- `tracker_sync(provider=github|jira)` is an optional two-way sync with an external tracker. *(Built in Phase 9 as the `tracker` toolset: `tracker_link`, `tracker_push`, `tracker_pull`, `tracker_status`, `tracker_comments`; GitHub Issues via `gh`, Jira adapter still open.)*
 
 ### 6.4 Architecture & design (`architecture`)
 - `adr_create(title, context, decision, consequences)`, `adr_list`, `adr_supersede`, which write `docs/adr/NNNN-*.md`.

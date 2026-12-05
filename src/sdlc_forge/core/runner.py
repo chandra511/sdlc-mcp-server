@@ -66,7 +66,24 @@ DEFAULT_RULES: dict[str, CommandRule] = {
         value_flags=("--namespace",),
     ),
     "gh": CommandRule(
-        confirm=(("pr", "merge"), ("release", "create"), ("repo", "delete"), ("repo", "create"))
+        confirm=(
+            ("pr", "merge"),
+            ("release", "create"),
+            ("repo", "delete"),
+            ("repo", "create"),
+            # tracker sync writes to GitHub Issues only after the user approved the plan
+            ("issue", "create"),
+            ("issue", "edit"),
+            ("issue", "close"),
+            ("issue", "reopen"),
+            ("issue", "comment"),
+            ("issue", "delete"),
+            ("issue", "transfer"),
+            ("label", "create"),
+            ("label", "edit"),
+            ("label", "delete"),
+        ),
+        value_flags=("-R", "--repo"),
     ),
     "docker": CommandRule(
         confirm=(("push",), ("system", "prune"), ("volume", "rm"), ("volume", "prune"), ("image", "prune")),
