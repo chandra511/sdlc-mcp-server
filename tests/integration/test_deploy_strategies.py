@@ -74,7 +74,8 @@ async def test_bluegreen_compose_document(app: App) -> None:
         )
         start = svc["edge"]["entrypoint"][2]
         assert '"$$LIVE_COLOR"' in start and "$$live_upstream" in start and "entry-%s:8080" in start
-        assert "proxy_pass $$live_upstream" in doc["configs"]["edge"]["content"]
+        assert doc["configs"]["edge"] == {"file": f"./{bluegreen.EDGE_FILE}"}  # read-only: no inline content
+        assert "proxy_pass $live_upstream;" in bluegreen.edge_conf() and "$$" not in bluegreen.edge_conf()
         # the switch script runs through sh -c (no compose interpolation): single $
         switch = bluegreen.upstream_script("green", 8080)
         assert "$live_upstream" in switch and "$$" not in switch and switch.endswith("upstream.conf")

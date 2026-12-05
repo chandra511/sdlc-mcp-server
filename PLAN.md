@@ -287,6 +287,7 @@ Naming: `<domain>_<verb>`. Every tool has typed Pydantic input/output, supports 
 - `promote(from_env, to_env)` ⚠ promotes the exact same artifact digest (build once, deploy many).
 - `rollback(env, to_deployment?)` ⚠ ⚙ (the DB rollback policy is explicit, because a schema downgrade is not automatic)
 - Providers: `compose` (fully working locally), `ssh-vm` (compose over SSH), `k8s` (kubectl/helm), and `aws-ecs` / `azure-aca` / `gcp-cloudrun` (through their CLIs, once credentials exist).
+- Strategies *(built in Phase 9)*: blue-green on compose/ssh-vm (nginx edge proxy, two colors, the old color kept for an instant rollback) and on k8s (two Deployments, Service selector switch); canary on k8s (replica-weighted, promoted after a pod-level 5xx/restart analysis, otherwise aborted); `env_k8s_configure renderer=helm` deploys the generated chart with `helm upgrade --install` and rolls back with `helm rollback`.
 
 ### 6.16 Release management (`release`)
 - `version_bump(kind=major|minor|patch|auto)` works out the next version from Conventional Commits and updates `pyproject.toml`, `package.json`, and `VERSION`.
@@ -306,6 +307,7 @@ Naming: `<domain>_<verb>`. Every tool has typed Pydantic input/output, supports 
 - `slo_define(service, objective, window)` / `slo_report`
 - `incident_open / update / resolve`, `postmortem_generate(incident)` (blameless template)
 - `backup_schedule(env, cron)` writes a backup job manifest. `dr_drill(env)` ⚙ restores the latest backup into a scratch environment and verifies it.
+- *(Phase 9)* Off-site copies to any S3-compatible target (`offsite_configure`, default a managed MinIO, rclone client, retention by age; `dr_drill source=offsite`), blackbox uptime probes of every environment with an alert and dashboard panels, and the monitoring stack next to ssh-vm (remote compose + ssh tunnel) and k8s (in-namespace Deployments + port-forwards) environments.
 - `dependency_update_check()` ⚙ lists outdated packages and generates a Renovate/Dependabot config.
 - `maintenance_report(project)` combines tech debt, outdated deps, open defects, and SLO burn.
 

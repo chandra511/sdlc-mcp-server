@@ -40,6 +40,8 @@ if TYPE_CHECKING:
 COLORS = ("blue", "green")
 EDGE_IMAGE = "nginxinc/nginx-unprivileged:1.27-alpine"
 FILE = "compose.bluegreen.yaml"
+# the edge proxy's nginx config, next to FILE (compose refuses inline config content for read-only services)
+EDGE_FILE = "bluegreen-edge.conf"
 
 
 def enabled(env: Environment | None) -> bool:
@@ -80,7 +82,7 @@ def services_of(project: Project, color: str) -> list[str]:
 
 
 def edge_conf() -> str:
-    # $$ is a literal $ for compose interpolation (this text is a compose config ``content``)
+    # a file mounted as a compose config: no compose interpolation, so $ stays single
     return "\n".join(
         [
             "server {",
@@ -91,13 +93,13 @@ def edge_conf() -> str:
             "    resolver 127.0.0.11 valid=5s ipv6=off;",
             "    include /tmp/live/upstream.conf;",
             "    location / {",
-            "        proxy_pass $$live_upstream;",
+            "        proxy_pass $live_upstream;",
             "        proxy_http_version 1.1;",
-            "        proxy_set_header Host $$host;",
-            "        proxy_set_header X-Forwarded-For $$proxy_add_x_forwarded_for;",
-            "        proxy_set_header X-Forwarded-Proto $$scheme;",
-            "        proxy_set_header X-Request-ID $$request_id;",
-            "        add_header X-Deploy-Color $$live_color always;",
+            "        proxy_set_header Host $host;",
+            "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;",
+            "        proxy_set_header X-Forwarded-Proto $scheme;",
+            "        proxy_set_header X-Request-ID $request_id;",
+            "        add_header X-Deploy-Color $live_color always;",
             "    }",
             "}",
             "",
@@ -200,7 +202,7 @@ def compose_doc(project: Project) -> dict[str, Any]:
     return {
         "name": "${COMPOSE_PROJECT_NAME:-" + slug + "}",
         "services": services,
-        "configs": {"edge": {"content": edge_conf()}},
+        "configs": {"edge": {"file": f"./{EDGE_FILE}"}},
         "volumes": {"db-data": {}},
         "networks": {"internal": {}, "blue": {}, "green": {}},
     }
@@ -214,6 +216,7 @@ def generate(workspace: Workspace, project: Project) -> str:
         "# instant rollback.\n"
     )
     workspace.write_text(path, head + yaml.safe_dump(compose_doc(project), sort_keys=False, width=1000))
+    workspace.write_text(workspace.project_path(project.slug, f"deploy/{EDGE_FILE}"), edge_conf())
     return workspace.relative(path)
 
 
@@ -304,7 +307,9 @@ async def up(p: ComposeProvider, version: str) -> dict[str, Any]:
     _save(env, st)
     await p._render(version)
     base = ["up", "-d", "--no-build"]
-    core = await p.compose(*base, *(["--remove-orphans"] if first else ["--no-recreate"]), "db", "edge")
+    # --wait: the migration job below runs with --no-deps, so the database must already accept connections
+    keep = ["--remove-orphans"] if first else ["--no-recreate"]
+    core = await p.compose(*base, *keep, "--wait", "db", "edge", timeout=300)
     if not core.ok:
         return {"healthy": False, "reason": "starting db and edge failed", "output_tail": _tail(core)}
     mig = await p.compose("run", "--rm", "--no-deps", "migrate", timeout=900)

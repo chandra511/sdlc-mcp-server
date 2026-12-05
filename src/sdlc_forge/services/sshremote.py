@@ -178,6 +178,7 @@ async def sync(runner: Runner, workspace: Workspace, project: Project, env: Envi
     ]
     if bluegreen.enabled(env):
         files.append((f"deploy/{bluegreen.FILE}", bluegreen.FILE))
+        files.append((f"deploy/{bluegreen.EDGE_FILE}", bluegreen.EDGE_FILE))
     for local, name in files:
         res = await put(runner, workspace, project, env, local, name)
         if not res.ok:
