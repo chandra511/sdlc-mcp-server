@@ -5,8 +5,8 @@ project. The design (data model, API design, auth and roles), the gates and the 
 whatever the stack. The pack turns the design into code and tells the other tools how to run, migrate,
 package and review that code.
 
-This page covers the backend packs that ship today, the interface they implement and how to write a new one.
-It is the start of the guide for extension authors.
+This page covers the backend and frontend packs that ship today, the interfaces they implement and how to
+write a new one. It is the guide for extension authors.
 
 ## Presets
 
@@ -16,6 +16,8 @@ It is the start of the guide for extension authors.
 | `fastapi-postgres-api` | `fastapi` | none |
 | `django-react-postgres` | `django`: Django 5.2, Django REST framework, Django migrations | React + Vite + TypeScript |
 | `django-postgres-api` | `django` | none |
+| `fastapi-nextjs-postgres` | `fastapi` | `nextjs`: Next.js 16 (App Router) + TypeScript |
+| `django-nextjs-postgres` | `django` | `nextjs` |
 
 `project_create(stack_preset=...)` stores the preset in `project.stack`. The backend pack is
 `project.stack["backend"]["framework"]`. Projects created before packs existed have no framework and use
@@ -158,6 +160,73 @@ variables. It goes through the Runner, so it keeps the allowlist, timeouts, outp
    and SAST clean, and a destructive migration gated. Then deploy with compose and run the smoke test. Add
    unit tests for migration commands and the review rules (`tests/unit/test_stack_packs.py`).
 
-Frontend packs are not pluggable yet: the React + Vite pack is the only one, and it gets the backend's
-commands through `e2e_commands`. A second frontend (for example Next.js) would follow the same pattern with
-a `FrontendPack` interface.
+## Frontend packs
+
+The frontend pack is `project.stack["frontend"]["framework"]` (`react` or `nextjs`; `frontend_scaffold` records
+`react-vite` or `nextjs`, which resolve to the same packs). API-only presets and older projects use `react`.
+
+| | `react` | `nextjs` |
+|---|---|---|
+| Framework | React 18, Vite, React Router | Next.js 16 App Router, React 19 |
+| Routes | `src/App.tsx` route table | file system: `src/app/[entity]/page.tsx`, `new/`, `[id]/`, `[id]/edit/` |
+| Custom pages | `src/pages/custom/<Name>Page.tsx` + `src/customRoutes.tsx` | `src/app/<route>/page.tsx` |
+| API in dev | Vite proxy | route handlers `src/app/api/[...path]`, `healthz`, `readyz` |
+| API in production | nginx `proxy_pass http://backend:8000` | the same route handlers; `BACKEND_URL` read at request time |
+| Security headers | `nginx.conf` | `src/proxy.ts` + `src/security.ts`, CSP with a per-request nonce |
+| Production image | nginx-unprivileged (uid 101), port 8080 | `node server.js` from standalone output (uid 1000), port 8080 |
+| Writable paths | `/tmp` | `/tmp`, `/app/.next/cache` |
+| Build output | `dist/` | `.next/` |
+| Playwright | Vite dev server | `next build` + the standalone server (`E2E_DEV=1` for `next dev`) |
+
+Shared by both, from `templates/frontend-common/`: the entity metadata types and form helpers (`meta.ts`),
+the auth context, the field inputs (including many-to-many pickers), tokens in `sessionStorage`, the styles,
+the API client tests, the Playwright spec and the backend starter. The design-driven files
+(`src/api/types.ts`, `endpoints.ts`, `auth.ts`, `src/entities.meta.json`, `src/entities.ts`,
+`src/app.config.json`) are the same for every pack. Both packs ship ESLint (typescript-eslint, React hooks),
+`tsc --noEmit`, Vitest + Testing Library and the same npm scripts (`lint`, `typecheck`, `test`, `build`), so
+`quality_lint`, `quality_typecheck`, `frontend_test` and the CI steps need nothing per framework.
+
+The Next.js app renders in the browser (tokens live in `sessionStorage`), so the server sends a loading state
+and every page is dynamic: that is what lets each response carry a fresh CSP nonce. The policy matches the
+React pack's nginx one except `script-src 'self' 'nonce-…' 'strict-dynamic'` and the nonce in `style-src`;
+`next dev` relaxes it (`'unsafe-eval'`, inline styles, websockets).
+
+### How a frontend pack plugs in
+
+```
+services/packs/
+  frontend_base.py  FrontendPack (ABC), FrontendDesign, js_args
+  react_vite.py     ReactVitePack
+  nextjs.py         NextJsPack
+  __init__.py       FRONTEND_PACKS registry, frontend_pack(project)
+templates/frontend-common/   framework-neutral files every pack starts from
+templates/frontend-<name>/   the pack's own files (a file with the same path replaces the common one)
+```
+
+| Caller | Uses |
+|---|---|
+| `services/frontend.py` (scaffold, generate, add page, build, run) | `context`, `static_files`, `design_files`, `scaffold_name`, `add_page`, `build_dir`, `dev_command`, `describe` |
+| `services/containers.py` (compose, Helm) | `container_port`, `container_env`, `container_writable`, `container_resources`, `probe_paths` |
+| `services/k8s.py` | `container_port`, `container_uid`, `container_env`, `container_writable`, `probe_paths` |
+| `services/cicd.py` | `ci_steps` (GitHub Actions and GitLab CI) |
+| `services/dast.py` | `container_port` (ZAP baseline target) |
+
+Class attributes: `framework`, `scaffold_name`, `title`, `template_dirs`, `once` (files written once, then
+yours), `dev_port`, `build_dir`, `container_port` (8080), `container_uid`, `container_writable`,
+`probe_paths`, `container_resources`, `ci_steps`, `e2e_alerts` (the Playwright locator for error alerts; Next.js
+filters out its empty route announcer). Methods: `container_env(backend_url)`, `dev_command(port)`,
+`context(project, e2e)`, `static_files(ctx)`, `design_files(design)` (the default writes the shared typed
+client and metadata), `add_page(...)` and `describe()`.
+
+### Writing a new frontend pack
+
+1. Add `templates/frontend-<name>/` with the framework's config, entry points and routes. Reuse the files in
+   `frontend-common/` (import `meta.ts`, `auth/AuthContext.tsx`, `components/FieldInput.tsx`); override one by
+   shipping the same path. Provide the npm scripts `dev`, `build`, `typecheck`, `lint`, `test` and `e2e`.
+2. Serve the API on the same origin (`/api`, `/healthz`, `/readyz` go to the backend) and send the same
+   security headers as `frontend-react-vite/nginx.conf`.
+3. Ship a Dockerfile that listens on 8080 as a non-root user with a `HEALTHCHECK`, and works with a
+   read-only root filesystem (list the writable paths in `container_writable`).
+4. Subclass `FrontendPack`, register it in `FRONTEND_PACKS`, and add presets in `services/projects.py`.
+5. Tests: a fast generation test and slow ones (install, lint, unit tests, build, Playwright against the
+   live backend, compose deploy with the smoke test), as `tests/integration/test_stack_nextjs.py` does.

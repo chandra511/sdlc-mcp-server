@@ -13,6 +13,8 @@ COPY . .
 RUN npm run build
 
 FROM node:22-alpine AS runtime
+# Pick up fixed OS packages (the image scan blocks on fixable CVEs).
+RUN apk upgrade --no-cache
 WORKDIR /app
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
