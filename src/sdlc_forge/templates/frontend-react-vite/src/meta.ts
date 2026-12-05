@@ -1,7 +1,9 @@
 // Types and helpers for the entity metadata generated from the design (src/entities.meta.json).
 export type FieldType =
   | "string" | "text" | "email" | "url" | "integer" | "bigint" | "float" | "decimal" | "boolean"
-  | "date" | "datetime" | "time" | "uuid" | "json" | "enum" | "password" | "reference";
+  | "date" | "datetime" | "time" | "uuid" | "json" | "enum" | "password" | "reference"
+  // a many-to-many relation: the ids of the linked records
+  | "references";
 
 export interface FieldMeta {
   name: string;
@@ -76,6 +78,7 @@ export function canDo(entity: EntityMeta, op: OpName, user: CurrentUser | null):
 
 export function formatValue(field: FieldMeta, value: unknown): string {
   if (value === null || value === undefined || value === "") return "—";
+  if (Array.isArray(value)) return value.length === 0 ? "—" : value.map(String).join(", ");
   switch (field.type) {
     case "boolean":
       return value ? "Yes" : "No";
@@ -90,7 +93,22 @@ export function formatValue(field: FieldMeta, value: unknown): string {
   }
 }
 
-export type FormValues = Record<string, string | boolean>;
+export type FormValue = string | boolean | string[];
+export type FormValues = Record<string, FormValue>;
+
+function sameValue(a: FormValue | undefined, b: FormValue | undefined): boolean {
+  if (Array.isArray(a) || Array.isArray(b)) {
+    const x = Array.isArray(a) ? [...a].sort() : [];
+    const y = Array.isArray(b) ? [...b].sort() : [];
+    return x.length === y.length && x.every((v, i) => v === y[i]);
+  }
+  return a === b;
+}
+
+/** An id as the API expects it: a number for integer ids, the text for uuids. */
+function toId(text: string): string | number {
+  return /^-?\d+$/.test(text) ? Number(text) : text;
+}
 
 function pad(n: number): string {
   return String(n).padStart(2, "0");
@@ -106,7 +124,8 @@ export function initialValues(fields: FieldMeta[], row?: Row | null): FormValues
   const values: FormValues = {};
   for (const f of fields) {
     const raw = row ? row[f.name] : f.defaultValue;
-    if (f.type === "boolean") values[f.name] = Boolean(raw ?? false);
+    if (f.type === "references") values[f.name] = Array.isArray(raw) ? raw.map(String) : [];
+    else if (f.type === "boolean") values[f.name] = Boolean(raw ?? false);
     else if (raw === null || raw === undefined) values[f.name] = "";
     else if (f.type === "datetime") values[f.name] = toLocalInput(String(raw));
     else if (f.type === "json") values[f.name] = JSON.stringify(raw, null, 2);
@@ -127,7 +146,14 @@ export function toPayload(fields: FieldMeta[], values: FormValues, partial = fal
   const errors: Record<string, string> = {};
   for (const f of fields) {
     const value = values[f.name];
-    if (partial && original && value === original[f.name]) continue;
+    if (partial && original && sameValue(value, original[f.name])) continue;
+    if (f.type === "references") {
+      const ids = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [];
+      const cleaned = ids.map((v) => v.trim()).filter((v) => v !== "");
+      if (f.required && cleaned.length === 0) errors[f.name] = "Choose at least one";
+      else payload[f.name] = [...new Set(cleaned)].map(toId);
+      continue;
+    }
     if (f.type === "boolean") {
       payload[f.name] = Boolean(value);
       continue;

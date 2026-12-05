@@ -2,13 +2,13 @@ import { useQuery } from "@tanstack/react-query";
 
 import { useAuth } from "../auth/AuthContext";
 import { entityByName } from "../entities";
-import { canDo, type FieldMeta } from "../meta";
+import { canDo, type FieldMeta, type FormValue } from "../meta";
 
 interface Props {
   field: FieldMeta;
-  value: string | boolean;
+  value: FormValue;
   error?: string;
-  onChange: (value: string | boolean) => void;
+  onChange: (value: FormValue) => void;
 }
 
 const INPUT_TYPES: Partial<Record<FieldMeta["type"], string>> = {
@@ -57,6 +57,8 @@ export function FieldInput({ field, value, error, onChange }: Props) {
     );
   } else if (field.type === "reference") {
     control = <ReferenceSelect field={field} common={common} value={String(value)} onChange={onChange} />;
+  } else if (field.type === "references") {
+    control = <MultiReferenceSelect field={field} common={common} value={Array.isArray(value) ? value : []} onChange={onChange} />;
   } else if (field.type === "text" || field.type === "json") {
     control = (
       <textarea {...common} rows={field.type === "json" ? 6 : 4} maxLength={field.maxLength} value={String(value)} onChange={(e) => onChange(e.target.value)} />
@@ -121,6 +123,64 @@ function ReferenceSelect({
           {String(row[target.titleField] ?? row.id)}
         </option>
       ))}
+    </select>
+  );
+}
+
+/** Many-to-many: a multi-select of the target's records, or comma-separated ids if the user can't list them. */
+function MultiReferenceSelect({
+  field,
+  common,
+  value,
+  onChange,
+}: {
+  field: FieldMeta;
+  common: Record<string, unknown>;
+  value: string[];
+  onChange: (value: string[]) => void;
+}) {
+  const { user } = useAuth();
+  const target = field.reference ? entityByName(field.reference.entity) : undefined;
+  const canList = Boolean(target?.api.list && canDo(target, "list", user));
+  const options = useQuery({
+    queryKey: [target?.name, "options"],
+    queryFn: () => target!.api.list!({ limit: 200, sort: target!.titleField }),
+    enabled: canList,
+  });
+  if (!canList || !target) {
+    return (
+      <input
+        {...common}
+        type="text"
+        placeholder="Ids, separated by commas"
+        value={value.join(",")}
+        onChange={(e) => onChange(e.target.value.split(","))}
+      />
+    );
+  }
+  const rows = options.data?.items ?? [];
+  const known = new Set(rows.map((row) => String(row.id)));
+  return (
+    <select
+      {...common}
+      multiple
+      size={Math.min(8, Math.max(3, rows.length))}
+      value={value}
+      onChange={(e) => onChange(Array.from(e.target.selectedOptions, (o) => o.value))}
+    >
+      {rows.map((row) => (
+        <option key={String(row.id)} value={String(row.id)}>
+          {String(row[target.titleField] ?? row.id)}
+        </option>
+      ))}
+      {/* linked records beyond the first page of options stay selected */}
+      {value
+        .filter((id) => !known.has(id))
+        .map((id) => (
+          <option key={id} value={id}>
+            #{id}
+          </option>
+        ))}
     </select>
   );
 }

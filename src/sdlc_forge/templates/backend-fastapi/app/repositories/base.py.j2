@@ -16,15 +16,26 @@ ModelT = TypeVar("ModelT", bound=Base)
 
 
 class Repository(Generic[ModelT]):
-    def __init__(self, db: Session, model: type[ModelT], *, soft_delete: bool = False) -> None:
+    def __init__(
+        self,
+        db: Session,
+        model: type[ModelT],
+        *,
+        soft_delete: bool = False,
+        filters: list[Any] | None = None,
+    ) -> None:
         self.db = db
         self.model = model
         self.soft_delete = soft_delete
+        # extra WHERE clauses applied to every read (e.g. the record-ownership filter)
+        self.filters = list(filters or [])
 
     def _base(self) -> Any:  # a Select over the model
         stmt = select(self.model)
         if self.soft_delete:
             stmt = stmt.where(self.model.deleted_at.is_(None))  # type: ignore[attr-defined]
+        for clause in self.filters:
+            stmt = stmt.where(clause)
         return stmt
 
     def get(self, obj_id: Any) -> ModelT | None:

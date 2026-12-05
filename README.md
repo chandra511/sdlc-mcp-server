@@ -79,15 +79,24 @@ the contract.
   - List endpoints are paginated and sortable, with a page-size cap.
   - Foreign keys are checked before writes (422).
   - Soft delete, uuid or integer ids, enums, decimals and many-to-many tables are supported.
+  - Many-to-many links are id lists in the API (`Tag.products` -> `product_ids`): create and update take
+    the linked ids (unknown ids are a 422), and reads return them.
+  - **Record ownership:** an entity with a many_to_one reference to `User` (e.g. `Order.customer`) is owned
+    by that user. Signed-in users only list, read, change and delete their own records; anyone else's is a
+    404, like a missing record. Creating or moving a record to another owner is a 403. `admin`, and roles the
+    API design grants extra rights to, see everything. The rules are in `app/core/ownership.py`; a service
+    can override `ownership()`. This is the mitigation for the threat model's IDOR threats.
 - **Auth (`backend_add_auth`):**
   - Passwords are hashed with argon2id; tokens are JWT access and refresh tokens.
-  - Logins lock after repeated failures.
+  - Logins lock after repeated failures. The counts are kept in memory by default; set `REDIS_URL` to keep
+    them in Redis so every replica sees them.
   - Role checks run per endpoint.
   - Password hashes are never returned; clients send `password`, which the service hashes.
 - **Custom endpoints:** anything outside the CRUD pattern becomes a 501 stub in `app/api/v1/custom.py`. Later
   generations only append new stubs.
-- **Tests:** pytest with factories and CRUD/auth/role tests for every designed endpoint, plus a test that the
-  migrations build exactly the models' schema. They run on in-memory SQLite, or on `TEST_DATABASE_URL`.
+- **Tests:** pytest with factories and CRUD/auth/role tests for every designed endpoint, ownership tests
+  (another user's records are hidden, privileged roles see them), many-to-many link tests, the Redis lockout
+  (with fakeredis), plus a test that the migrations build exactly the models' schema. They run on in-memory SQLite, or on `TEST_DATABASE_URL`.
 - **Also included:** seed data (`python -m app.seed`), a non-root multi-stage Dockerfile, and for PostgreSQL a
   `deploy/compose.dev.yaml` database.
 
@@ -103,16 +112,16 @@ the contract.
 - SQLite databases are backed up before migrating, downgrading or restoring.
 
 **Verified:** a generated sample (4 entities, auth, roles, soft delete, uuid, many-to-many) installs, migrates
-and passes its own 44 tests with 94% coverage. Its live OpenAPI matches the design. Run that check with
+and passes its own 49 tests with 95% coverage. Its live OpenAPI matches the design. Run that check with
 `SDLC_SLOW_TESTS=1 pytest -k end_to_end` (about 1 minute, needs PyPI).
 
 **Not yet:**
 - **PostgreSQL:** run live since Phase 7 (staging and prod deploys, migrations, `pg_dump` backup and
   restore). The generated test suite itself uses SQLite.
-- **Ownership checks:** per-record ownership checks (the IDOR mitigations from the threat model) are not
-  generated. Add them in the services.
-- **Many-to-many links:** these are not exposed in the API schemas yet.
-- **Login lockout:** this is held in memory per process. Use Redis when running several replicas.
+- **Ownership:** only one owner per record (a reference to `User`). Team or tenant ownership, and records
+  shared with other users, are up to you (override `ownership()` in the service).
+- **Many-to-many links:** only the side that declares the relation exposes the ids.
+- **Redis:** the generated compose file and Helm chart don't start Redis; point `REDIS_URL` at your own.
 
 ## What Phase 4 provides (frontend)
 
@@ -130,6 +139,7 @@ and passes its own 44 tests with 94% coverage. Its live OpenAPI matches the desi
   endpoints. Generic pages render list, detail, create and edit screens from it:
   - list pages are sortable and paginated
   - forms validate input, and related records are picked from a dropdown
+  - many-to-many links are picked in a multi-select (or typed as ids when the user can't list the target)
   - fields that belong to the signed-in user are filled in automatically and never editable
 - **Auth:** sign-in and registration pages. Tokens are kept in sessionStorage. Pages and actions the user's
   role can't use are hidden; the server enforces the same rules.
@@ -149,13 +159,13 @@ Regeneration follows the same safety rules as the backend:
 - `src/customRoutes.tsx` and pages added with `frontend_add_page` are never touched.
 
 **Verified:** on the Bakery sample, the generated frontend builds with no type errors, has 0 lint problems,
-and passes its 22 unit tests and the Playwright e2e test in Chromium against the real API. It was also
+and passes its 25 unit tests and the Playwright e2e test in Chromium against the real API. It was also
 checked by hand in a browser: registration, creating an order, and role-hidden actions. Run the whole chain
 with `SDLC_SLOW_TESTS=1 pytest -k frontend_works_end_to_end` (about 90 seconds).
 
 **Not yet:**
 - Detail pages show related records by id, not by name.
-- Many-to-many links can't be edited in the UI (they aren't in the API yet).
+- Detail pages show many-to-many links as ids, and the multi-select offers only the first 200 records.
 - Only the default role is exercised end to end.
 
 ## What Phase 5 provides (quality, testing, security)

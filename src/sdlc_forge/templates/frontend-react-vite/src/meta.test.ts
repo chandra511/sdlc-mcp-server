@@ -30,6 +30,25 @@ describe("toPayload", () => {
   });
 });
 
+describe("many-to-many fields", () => {
+  const links = f({ name: "product_ids", type: "references", reference: { entity: "Product" } });
+
+  it("sends ids as numbers (or uuids as text), without duplicates", () => {
+    expect(toPayload([links], { product_ids: ["2", "1", "2"] }).payload).toEqual({ product_ids: [2, 1] });
+    expect(toPayload([links], { product_ids: "a-b, 3" }).payload).toEqual({ product_ids: ["a-b", 3] });
+    expect(toPayload([links], { product_ids: [] }).payload).toEqual({ product_ids: [] });
+  });
+
+  it("starts from the linked ids and sends them only when changed", () => {
+    const original = initialValues([links], { id: 1, product_ids: [3, 4] });
+    expect(original).toEqual({ product_ids: ["3", "4"] });
+    expect(toPayload([links], { product_ids: ["4", "3"] }, true, original).payload).toEqual({});
+    expect(toPayload([links], { product_ids: ["4"] }, true, original).payload).toEqual({ product_ids: [4] });
+    expect(formatValue(links, [3, 4])).toBe("3, 4");
+    expect(formatValue(links, [])).toBe("—");
+  });
+});
+
 describe("canDo", () => {
   const entity = {
     ops: { list: { auth: false, roles: [] }, create: { auth: true, roles: [] }, delete: { auth: true, roles: ["staff"] } },

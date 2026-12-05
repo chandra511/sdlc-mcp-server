@@ -143,6 +143,38 @@ async def test_generate_backend_from_design(app: App) -> None:
         )
         tests = (root / "tests/api/test_products.py").read_text()
         assert "forbidden_without_role" in tests and "headers_for(role='customer')" in tests
+        # Record ownership: Order.customer -> User makes the customer the owner; 'staff' (a role the design
+        # grants extra rights to) sees every order.
+        assert gen["ownership"] == {"Order": {"owner_column": "customer_id", "bypass_roles": ["staff"]}}
+        ownership = (root / "app/core/ownership.py").read_text()
+        assert "'Order': OwnerRule(column='customer_id', bypass_roles=frozenset({'staff'}))" in ownership
+        orders = (root / "app/api/v1/orders.py").read_text()
+        assert "def delete_order(order_id: IntId, db: DbSession, user: CurrentUser)" in orders
+        assert "OrderService(db, user).delete(order_id)" in orders
+        assert "OwnerRule" in (root / "app/services/base.py").read_text()
+        order_tests = (root / "tests/api/test_orders.py").read_text()
+        for name in (
+            "test_order_records_of_other_users_are_hidden",
+            "test_order_cannot_be_given_to_another_user",
+            "test_order_privileged_role_sees_every_record",
+        ):
+            assert f"def {name}(" in order_tests
+        assert "make_order(db, customer_id=me.id)" in order_tests
+        # Many-to-many links are id lists in the API.
+        assert "__many_to_many__: ClassVar[dict[str, str]] = {'product_ids': 'products'}" in tag
+        tag_schema = (root / "app/schemas/tag.py").read_text()
+        assert "product_ids: list[int] = Field(default_factory=list" in tag_schema
+        assert "product_ids: list[int] | None = Field(default=None" in tag_schema
+        assert "def test_tag_product_ids_link_records(" in (root / "tests/api/test_tags.py").read_text()
+        # Login lockout: in memory by default, Redis when REDIS_URL is set.
+        security = (root / "app/core/security.py").read_text()
+        assert (
+            "class RedisLoginThrottle" in security
+            and "build_login_throttle(get_settings().redis_url)" in security
+        )
+        assert "redis_url: str | None = None" in (root / "app/core/config.py").read_text()
+        assert '"redis>=5.0"' in (root / "pyproject.toml").read_text()
+        assert "def test_redis_lockout_backend(" in (root / "tests/test_auth.py").read_text()
         custom = (root / "app/api/v1/custom.py").read_text()
         assert "def post_orders_by_order_id_pay(order_id: int" in custom and "status_code=501" in custom
         assert "from app.schemas.order import OrderRead" in custom

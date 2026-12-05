@@ -72,3 +72,33 @@ def test_refresh(client: TestClient) -> None:
     # An access token is not accepted as a refresh token.
     r = client.post("/api/v1/auth/refresh", json={"refresh_token": tokens["access_token"]})
     assert r.status_code == 401
+
+
+def test_redis_lockout_backend(client: TestClient) -> None:
+    """With REDIS_URL set, failure counts live in Redis (shared by replicas); fakeredis stands in here."""
+    import fakeredis
+
+    from app.core.security import RedisLoginThrottle, build_login_throttle, login_throttle
+
+    assert isinstance(build_login_throttle("redis://localhost:6379/0"), RedisLoginThrottle)
+    redis_throttle = RedisLoginThrottle(fakeredis.FakeRedis())
+    login_throttle.use(redis_throttle)
+    try:
+        _register(client)
+        for _ in range(get_settings().login_max_attempts):
+            assert _login(client, password="wrong-password").status_code == 401
+        assert _login(client).status_code == 429
+        stored = list(redis_throttle.client.scan_iter(match=RedisLoginThrottle.PREFIX + "*"))
+        assert len(stored) == 1 and b"ada" not in stored[0]  # keyed by a hash, not the email
+        assert 0 < redis_throttle.client.ttl(stored[0]) <= get_settings().login_lockout_minutes * 60
+        redis_throttle.reset()
+        assert _login(client).status_code == 200
+        assert not list(redis_throttle.client.scan_iter(match=RedisLoginThrottle.PREFIX + "*"))
+    finally:
+        login_throttle.use(None)
+
+
+def test_lockout_backend_defaults_to_memory() -> None:
+    from app.core.security import LoginThrottle, build_login_throttle
+
+    assert isinstance(build_login_throttle(None), LoginThrottle)

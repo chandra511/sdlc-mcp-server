@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     refresh_token_days: int = 7
     login_max_attempts: int = 5
     login_lockout_minutes: int = 15
+    # Login lockout counts live in memory (per process) unless REDIS_URL is set, e.g. redis://redis:6379/0
+    redis_url: str | None = None
     allow_registration: bool = True
 {% endif %}
 

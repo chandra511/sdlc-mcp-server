@@ -36,7 +36,7 @@ function value(f: Field): string {
 
 async function fill(page: Page, f: Field) {
   const input = page.getByLabel(new RegExp(`^${f.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
-  if (f.type === "boolean") return;
+  if (f.type === "boolean" || f.type === "references") return; // optional many-to-many links
   if (f.type === "enum") return input.selectOption(f.enumValues![0]);
   if (f.type === "reference") {
     const tag = await input.evaluate((el) => el.tagName);
