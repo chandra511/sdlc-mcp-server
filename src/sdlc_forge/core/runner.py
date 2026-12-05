@@ -116,6 +116,112 @@ DEFAULT_RULES: dict[str, CommandRule] = {
         deny_flags=("-F", "-S", "-J"),
         deny_values=("proxycommand", "localcommand", "permitlocalcommand", "knownhostscommand"),
     ),
+    # Cloud deploy providers. Credentials come only from each CLI's own login state; we never pass or store
+    # them. Commands that change cloud resources need confirmation (the deploy/down tools ask the user first,
+    # and protected environments always do); flags that leak tokens into logs, redirect the API endpoint or
+    # turn off TLS checks are refused, as are subcommands that print credentials or administer identities.
+    "aws": CommandRule(
+        confirm=(
+            ("ecr", "create-repository"),
+            ("ecs", "register-task-definition"),
+            ("ecs", "create-service"),
+            ("ecs", "update-service"),
+            ("ecs", "delete-service"),
+            ("ecs", "run-task"),
+            ("secretsmanager", "create-secret"),
+            ("secretsmanager", "put-secret-value"),
+            ("logs", "create-log-group"),
+            ("s3", "cp"),
+            ("s3", "rm"),
+        ),
+        deny=(
+            ("configure",),
+            ("iam",),
+            ("sts", "assume-role"),
+            ("ecs", "execute-command"),
+            ("ssm", "send-command"),
+            ("ssm", "start-session"),
+            ("secretsmanager", "get-secret-value"),
+            ("secretsmanager", "delete-secret"),
+            ("s3", "rb"),
+            ("ecr", "delete-repository"),
+            ("rds", "delete-db-instance"),
+            ("rds", "delete-db-cluster"),
+        ),
+        value_flags=("--region", "--profile", "--output", "--query", "--color"),
+        deny_values=("--endpoint-url", "--no-verify-ssl", "--ca-bundle", "--debug", "--no-sign-request"),
+    ),
+    "az": CommandRule(
+        confirm=(
+            ("containerapp", "create"),
+            ("containerapp", "update"),
+            ("containerapp", "delete"),
+            ("containerapp", "revision", "activate"),
+            ("containerapp", "revision", "deactivate"),
+            ("containerapp", "revision", "restart"),
+            ("containerapp", "ingress", "traffic"),
+            ("containerapp", "job", "create"),
+            ("containerapp", "job", "update"),
+            ("containerapp", "job", "start"),
+            ("containerapp", "job", "delete"),
+            ("acr", "login"),
+            ("storage", "blob", "upload"),
+            ("storage", "blob", "delete"),
+        ),
+        deny=(
+            ("login",),
+            ("logout",),
+            ("account", "get-access-token"),
+            ("account", "set"),
+            ("ad",),
+            ("role",),
+            ("keyvault", "secret"),
+            ("group", "delete"),
+            ("containerapp", "exec"),
+            ("postgres", "flexible-server", "delete"),
+            ("acr", "delete"),
+        ),
+        value_flags=("--subscription", "--output", "-o", "--query"),
+        deny_values=("--debug", "--access-token", "--auth-token", "--password", "--only-show-errors=false"),
+    ),
+    "gcloud": CommandRule(
+        confirm=(
+            ("run", "services", "replace"),
+            ("run", "services", "update-traffic"),
+            ("run", "services", "delete"),
+            ("run", "services", "add-iam-policy-binding"),
+            ("run", "jobs", "replace"),
+            ("run", "jobs", "execute"),
+            ("run", "jobs", "delete"),
+            ("artifacts", "repositories", "create"),
+            ("secrets", "create"),
+            ("secrets", "versions"),
+            ("secrets", "update"),
+            ("storage", "cp"),
+            ("storage", "rm"),
+            ("auth", "configure-docker"),
+        ),
+        deny=(
+            ("auth", "login"),
+            ("auth", "revoke"),
+            ("auth", "print-access-token"),
+            ("auth", "print-identity-token"),
+            ("auth", "application-default"),
+            ("config", "set"),
+            ("iam",),
+            ("projects", "delete"),
+            ("secrets", "versions", "access"),
+            ("sql", "instances"),
+        ),
+        value_flags=("--project", "--region", "--format", "--account", "--configuration"),
+        deny_values=(
+            "--log-http",
+            "--access-token-file",
+            "--impersonate-service-account",
+            "--verbosity=debug",
+            "--credential-file-override",
+        ),
+    ),
     "gitleaks": CommandRule(),
     "trivy": CommandRule(),
     "bandit": CommandRule(),
@@ -165,6 +271,13 @@ ENV_PASSTHROUGH = {
     "DOCKER_CONTEXT",
     "DOCKER_CONFIG",
     "KUBECONFIG",
+    # where the cloud CLIs keep their own login state (never credentials themselves)
+    "AWS_PROFILE",
+    "AWS_CONFIG_FILE",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "AZURE_CONFIG_DIR",
+    "CLOUDSDK_CONFIG",
+    "CLOUDSDK_ACTIVE_CONFIG_NAME",
     "VIRTUAL_ENV",
     "NODE_OPTIONS",
     "PIP_INDEX_URL",
@@ -391,7 +504,11 @@ class Runner:
         stdin: bytes | None = None,
         confirmed: bool = False,
         progress: ProgressFn | None = None,
+        secret_output: bool = False,
     ) -> RunResult:
+        """``secret_output``: stdout is a credential (e.g. a registry login token). It is returned unredacted
+        to the caller, which must not pass it on except to the command that needs it, and never reaches
+        the log or progress messages."""
         resolved, needs_confirm = self.check(argv)
         if needs_confirm and not confirmed:
             raise PolicyError(
@@ -437,6 +554,8 @@ class Runner:
                         if not chunk:
                             return
                         cap.feed(chunk)
+                        if secret_output and tag == "out":
+                            continue
                         text = self.redactor.text(chunk.decode("utf-8", errors="replace"))
                         log.write(
                             text
@@ -486,7 +605,7 @@ class Runner:
             argv=[self.redactor.text(a) for a in argv],
             cwd=self.workspace.relative(cwd) or ".",
             exit_code=exit_code,
-            stdout=self.redactor.text(out.text()),
+            stdout=out.text() if secret_output else self.redactor.text(out.text()),
             stderr=self.redactor.text(err.text()),
             duration_seconds=duration,
             timed_out=timed_out,

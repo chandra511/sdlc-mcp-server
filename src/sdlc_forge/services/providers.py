@@ -16,7 +16,9 @@ its target:
 ======================  ===========================================================================
 
 ``compose`` runs Docker Compose on this machine, ``ssh-vm`` runs the same compose files on a Docker host over
-SSH, ``k8s`` applies Kubernetes manifests with kubectl."""
+SSH, ``k8s`` applies Kubernetes manifests with kubectl, ``knative`` runs Knative Services (the engine behind
+Cloud Run) on a Kubernetes cluster, and ``aws-ecs``, ``azure-aca`` and ``gcp-cloudrun`` drive ECS Fargate,
+Azure Container Apps and Google Cloud Run through their official CLIs (see services/cloud.py)."""
 
 from __future__ import annotations
 
@@ -35,7 +37,7 @@ from sdlc_forge.services import containers, sshremote
 from sdlc_forge.services import environments as envs
 from sdlc_forge.services.projects import ensure_ignored
 
-PROVIDERS = ("compose", "ssh-vm", "k8s")
+PROVIDERS = ("compose", "ssh-vm", "k8s", "knative", "aws-ecs", "azure-aca", "gcp-cloudrun")
 
 
 class Provider:
@@ -314,4 +316,20 @@ def get(
         from sdlc_forge.services.k8s import K8sProvider
 
         return K8sProvider(s, vault, workspace, runner, project, env)
+    if env.provider == "knative":
+        from sdlc_forge.services.knative import KnativeProvider
+
+        return KnativeProvider(s, vault, workspace, runner, project, env)
+    if env.provider == "aws-ecs":
+        from sdlc_forge.services.aws_ecs import EcsProvider
+
+        return EcsProvider(s, vault, workspace, runner, project, env)
+    if env.provider == "azure-aca":
+        from sdlc_forge.services.azure_aca import AcaProvider
+
+        return AcaProvider(s, vault, workspace, runner, project, env)
+    if env.provider == "gcp-cloudrun":
+        from sdlc_forge.services.gcp_cloudrun import CloudRunProvider
+
+        return CloudRunProvider(s, vault, workspace, runner, project, env)
     raise SDLCError(f"unknown provider {env.provider!r}; providers: {', '.join(PROVIDERS)}")
