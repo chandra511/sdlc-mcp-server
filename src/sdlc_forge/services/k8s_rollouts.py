@@ -336,7 +336,8 @@ async def canary_up(p: K8sProvider, version: str) -> dict[str, Any]:
         failed = failed or await rollout(p, stable_names)
         if failed:
             return failed
-        await delete_deployments(p, [n for n in have if n not in stable_names])
+        others = (*comps(p), *_tracks(p, ("blue", "green", "canary")))
+        await delete_deployments(p, [n for n in have if n in others])
         st = {"stable": version, "canary": None, "phase": "stable", "at": _now()}
         _save(p, "canary", st)
         return await finish(

@@ -92,9 +92,11 @@ def build_app(settings: Settings) -> App:
     toolsets = ToolsetManager(server)
     procs = ProcessManager(runner, settings.logs_dir)
     vault = Vault(settings.state_dir, redactor)
+    from sdlc_forge.services import monitoring
     from sdlc_forge.services.k8s import K8sProvider
 
     K8sProvider.procs = procs  # kubectl port-forward for clusters whose LoadBalancer is internal
+    monitoring.procs = procs  # port-forwards / ssh tunnels to monitoring next to remote environments
     jobs = JobManager(server, audit, redactor)
     app = App(settings, workspace, redactor, db, audit, confirm, runner, server, toolsets, procs, vault, jobs)
 
