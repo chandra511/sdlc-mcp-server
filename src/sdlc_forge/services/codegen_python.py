@@ -1008,6 +1008,8 @@ class TestFlavor:
     imports: builtins.list[str]
     client_type: str
     db_type: str
+    #: statement that reloads a model instance from the database ({obj} is the variable)
+    refresh: str = "db.refresh({obj})"
 
 
 FASTAPI_TESTS = TestFlavor(
@@ -1265,7 +1267,7 @@ def build_entity_tests(
             ]
     if owner_col is not None:
         out += _ownership_tests(
-            routes, fn, fixtures, owner_col, bypass, user_roles_default, user_json, url, payload
+            routes, flavor, fn, fixtures, owner_col, bypass, user_roles_default, user_json, url, payload
         )
     for r in m2m:
         out += _m2m_tests(routes, r, by_name, fn, fixtures, hdr, me, mine, payload, url)
@@ -1274,6 +1276,7 @@ def build_entity_tests(
 
 def _ownership_tests(
     routes: EntityRoutes,
+    flavor: TestFlavor,
     fn: str,
     fixtures: str,
     owner_col: str,
@@ -1323,7 +1326,7 @@ def _ownership_tests(
         checks += 1
         hidden += [
             f"    assert client.delete({url(dele, 'other')}, headers=headers).status_code == 404",
-            "    db.refresh(other)  # still there",
+            f"    {flavor.refresh.format(obj='other')}  # still there",
         ]
         if routes.entity.soft_delete:
             hidden.append("    assert other.deleted_at is None")

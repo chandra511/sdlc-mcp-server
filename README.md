@@ -603,7 +603,6 @@ User stories and defects can be mirrored as GitHub Issues through the GitHub CLI
 - **Integrations and stacks:** a Jira tracker adapter, a pluggable frontend pack (Next.js), more backend
   packs, and a guide for extension authors. GitHub Issues sync (above), the backend pack interface and the
   Django pack (below) are done.
-- **Ownership checks in the Django pack:** generated only by the FastAPI pack so far.
 
 ### Stack packs
 
