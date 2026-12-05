@@ -107,8 +107,8 @@ and passes its own 44 tests with 94% coverage. Its live OpenAPI matches the desi
 `SDLC_SLOW_TESTS=1 pytest -k end_to_end` (about 1 minute, needs PyPI).
 
 **Not yet:**
-- **PostgreSQL:** the generated code targets it, but it hasn't been run against a live server here because
-  Docker was not running. PostgreSQL backup and restore arrive in Phase 7.
+- **PostgreSQL:** run live since Phase 7 (staging and prod deploys, migrations, `pg_dump` backup and
+  restore). The generated test suite itself uses SQLite.
 - **Ownership checks:** per-record ownership checks (the IDOR mitigations from the threat model) are not
   generated. Add them in the services.
 - **Many-to-many links:** these are not exposed in the API schemas yet.
@@ -311,9 +311,11 @@ backup to restore if the schema changed.
   Docker required).
 
 **Not yet:**
-- **Deploy strategies:** the compose provider recreates containers, with a few seconds of downtime. Blue-green
-  and canary need a load balancer (Kubernetes/Helm provider, Phase 9).
-- **Other providers:** `ssh-vm` and `k8s` deploys aren't implemented.
+- **Deploy strategies:** the compose and ssh-vm providers recreate containers, with a few seconds of
+  downtime. The k8s provider (Phase 9) does rolling updates with no unavailable pods. Blue-green and canary
+  aren't built.
+- **Other providers:** `ssh-vm` and `k8s` were added in Phase 9 (see Deploy providers). Cloud targets (AWS
+  ECS, Azure Container Apps, Google Cloud Run) aren't built.
 
 ## What Phase 8 provides (operations, docs, handover, governance)
 
@@ -399,8 +401,8 @@ a root cause and actions. `postmortem_generate` writes a blameless postmortem.
 **Not yet:**
 - **Alert delivery:** added in Phase 9 (Alertmanager and receivers).
 - **Off-site backups:** backups stay on the host. Copying them off-site (S3 and similar) is up to you.
-- **Uptime probes:** monitoring for `ssh-vm` and `k8s` environments, and blackbox uptime probes, arrive
-  with those providers.
+- **Uptime probes:** the monitoring stack runs only next to local compose environments; `ssh-vm` and `k8s`
+  environments get no monitoring from SDLC Forge yet, and there are no blackbox uptime probes.
 
 ## What Phase 9 provides so far (hardening)
 
