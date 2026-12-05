@@ -11,9 +11,10 @@ import pytest
 from sdlc_forge.core.errors import SDLCError
 from sdlc_forge.db.models import Project
 from sdlc_forge.services import codegen_django as dj
-from sdlc_forge.services import frontend, packs
+from sdlc_forge.services import packs
 from sdlc_forge.services.migration_review import review_django_source
 from sdlc_forge.services.packs.base import BackendPack
+from sdlc_forge.services.packs.frontend_base import js_args
 from sdlc_forge.services.projects import STACK_PRESETS
 
 
@@ -128,8 +129,78 @@ def test_import_lines_wrap_like_isort() -> None:
 
 def test_e2e_starter_arguments_per_pack() -> None:
     fastapi = packs.pack_for_framework("fastapi").e2e_commands()
-    assert frontend._js_args(fastapi["serve"]).endswith('"--port", port]')
+    assert js_args(fastapi["serve"]).endswith('"--port", port]')
     django = packs.pack_for_framework("django").e2e_commands()
+    assert js_args(django["serve"]) == '["manage.py", "runserver", `127.0.0.1:${port}`, "--noreload"]'
+
+
+# ---- frontend packs ---------------------------------------------------------------------------------
+
+
+def test_frontend_pack_registry() -> None:
+    assert set(packs.FRONTEND_PACKS) == {"react", "nextjs"}
+    for preset in STACK_PRESETS.values():
+        if preset["frontend"]:
+            assert packs.frontend_pack_for_framework(preset["frontend"]["framework"])
+    react, nextjs = packs.FRONTEND_PACKS["react"], packs.FRONTEND_PACKS["nextjs"]
+    # frontend_scaffold records the scaffold name; it resolves to the same pack
+    assert packs.frontend_pack_for_framework("react-vite") is react
+    assert packs.frontend_pack_for_framework(None) is react
+    with pytest.raises(SDLCError, match="no frontend pack"):
+        packs.frontend_pack_for_framework("angular")
+    api_only = cast(Project, SimpleNamespace(stack={"frontend": None}))
+    assert packs.frontend_pack(api_only) is react
     assert (
-        frontend._js_args(django["serve"]) == '["manage.py", "runserver", `127.0.0.1:${port}`, "--noreload"]'
+        packs.frontend_pack(cast(Project, SimpleNamespace(stack={"frontend": {"framework": "nextjs"}})))
+        is nextjs
     )
+
+
+def test_frontend_packs_runtime_contract() -> None:
+    react, nextjs = packs.FRONTEND_PACKS["react"], packs.FRONTEND_PACKS["nextjs"]
+    assert react.container_env("http://backend:8000") == {}  # nginx.conf proxies to backend:8000
+    assert nextjs.container_env("http://api:9000") == {"BACKEND_URL": "http://api:9000"}
+    assert react.container_writable == ("/tmp",)
+    assert "/app/.next/cache" in nextjs.container_writable
+    assert react.dev_command(5200) == [
+        "npm",
+        "run",
+        "dev",
+        "--",
+        "--port",
+        "5200",
+        "--strictPort",
+        "--host",
+        "127.0.0.1",
+    ]
+    assert nextjs.dev_command(3100) == [
+        "npm",
+        "run",
+        "dev",
+        "--",
+        "--port",
+        "3100",
+        "--hostname",
+        "127.0.0.1",
+    ]
+    assert [name for name, _ in nextjs.ci_steps] == [name for name, _ in react.ci_steps]
+    assert {react.build_dir, nextjs.build_dir} == {"dist", ".next"}
+    for p in (react, nextjs):
+        assert p.describe()["framework"] == p.framework
+
+
+def test_frontend_static_files_layer_templates() -> None:
+    nextjs = packs.FRONTEND_PACKS["nextjs"]
+    ctx = nextjs.context(
+        cast(Project, SimpleNamespace(name="Bakery", slug="bakery", version="0.1.0")),
+        packs.pack_for_framework("fastapi").e2e_commands(),
+    )
+    files = {f.path: f for f in nextjs.static_files(ctx)}
+    # common files (shared with React) plus the Next.js ones; nothing from the React pack
+    assert "frontend/src/meta.ts" in files and "frontend/e2e/app.spec.ts" in files
+    assert "frontend/src/proxy.ts" in files and "frontend/src/app/[entity]/[id]/edit/page.tsx" in files
+    assert "frontend/nginx.conf" not in files and "frontend/vite.config.ts" not in files
+    assert "frontend/.gitignore" in files and ".next/" in files["frontend/.gitignore"].content
+    assert '"name": "bakery-frontend"' in files["frontend/package.json"].content
+    assert "{{" not in files["frontend/playwright.config.ts"].content
+    assert all(f.mode == "owned" for f in files.values())

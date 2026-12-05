@@ -20,6 +20,7 @@ from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import Project
 from sdlc_forge.services import environments as envs
 from sdlc_forge.services import findings as fnd
+from sdlc_forge.services import packs
 from sdlc_forge.services.projects import ensure_ignored
 
 ZAP_IMAGE = "zaproxy/zap-stable:2.16.1"
@@ -90,7 +91,8 @@ async def scan(
         target, script = "http://backend:8000/openapi.json", ["zap-api-scan.py", "-f", "openapi"]
     else:
         frontend = services.get("frontend", {}).get("state") == "running"
-        target = "http://frontend:8080" if frontend else "http://backend:8000"
+        port = packs.frontend_pack(project).container_port
+        target = f"http://frontend:{port}" if frontend else "http://backend:8000"
         script = ["zap-baseline.py", "-m", str(max_minutes)]
     stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     out_dir = workspace.project_path(project.slug, f".sdlc/reports/dast/{env_name}-{mode}-{stamp}")

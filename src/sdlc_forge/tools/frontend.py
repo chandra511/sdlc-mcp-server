@@ -1,4 +1,5 @@
-"""Frontend toolset: React + Vite + TypeScript app generated from the API contract and data model."""
+"""Frontend toolset: a web app generated from the API contract and data model by the project's frontend pack
+(React + Vite or Next.js, chosen by the stack preset)."""
 
 from __future__ import annotations
 
@@ -20,13 +21,15 @@ def register(app: App) -> None:
 
     @ts.tool("frontend", title="Scaffold the frontend")
     def frontend_scaffold(project: str, dry_run: bool = False, force: bool = False) -> dict[str, Any]:
-        """Create frontend/: React 18 + Vite + TypeScript with React Router and TanStack Query; a typed API
-        client generated from the OpenAPI contract (types.ts, endpoints.ts); entity metadata from the data
-        model that drives accessible list / detail / create / edit pages with validation and server error
-        display; sign-in and registration with token refresh when the backend has auth; pages and actions
-        hidden when the user's role can't use them; Vitest + Testing Library tests; a Playwright end-to-end
-        test that runs the real backend; ESLint; a Dockerfile serving the build with nginx (CSP and security
-        headers, /api proxy)."""
+        """Create frontend/ with the project's frontend pack: React 18 + Vite + TypeScript with React Router
+        (preset *-react-*), or Next.js App Router + TypeScript (preset *-nextjs-*); both use TanStack Query.
+        Either way: a typed API client generated from the OpenAPI contract (types.ts, endpoints.ts); entity
+        metadata from the data model that drives accessible list / detail / create / edit pages with
+        validation and server error display; sign-in and registration with token refresh when the backend
+        has auth; pages and actions hidden when the user's role can't use them; Vitest + Testing Library
+        tests; a Playwright end-to-end test that runs the real backend; ESLint; a production Dockerfile
+        (nginx for React, the Next.js standalone server for Next.js) with the same CSP and security headers
+        and a same-origin /api proxy."""
         with app.db.session() as s:
             return svc.scaffold(s, app.workspace, get_project(s, project), dry_run=dry_run, force=force)
 
@@ -34,7 +37,7 @@ def register(app: App) -> None:
     def frontend_generate(project: str, dry_run: bool = False, force: bool = False) -> dict[str, Any]:
         """Regenerate the API types and client, entity metadata and app config after the data model or API
         design changed. Files you edited are kept and reported as conflicts unless force=true;
-        src/customRoutes.tsx and your own pages are never touched."""
+        src/customRoutes.tsx (React) and your own pages are never touched."""
         with app.db.session() as s:
             return svc.generate(s, app.workspace, get_project(s, project), dry_run=dry_run, force=force)
 
@@ -42,8 +45,9 @@ def register(app: App) -> None:
     def frontend_add_page(
         project: str, name: str, route: str, title: str = "", auth_required: bool = True
     ) -> dict[str, Any]:
-        """Create src/pages/custom/<Name>Page.tsx and register its route in src/customRoutes.tsx (for screens
-        beyond the generated list/detail/form pages, e.g. a dashboard or report)."""
+        """Add a page you own for screens beyond the generated list/detail/form pages (e.g. a dashboard or
+        report). React: src/pages/custom/<Name>Page.tsx, registered in src/customRoutes.tsx. Next.js:
+        src/app/<route>/page.tsx (file-system routing)."""
         return svc.add_page(
             app.workspace,
             _project(project),
@@ -60,7 +64,8 @@ def register(app: App) -> None:
 
     @ts.tool("frontend", title="Type-check and build the frontend")
     async def frontend_build(project: str) -> dict[str, Any]:
-        """tsc type-check plus the production build (frontend/dist), with its size."""
+        """Type-check plus the production build (frontend/dist for React, frontend/.next for Next.js),
+        with its size."""
         return await svc.build(app.workspace, app.runner, _project(project))
 
     @ts.tool("frontend", title="Lint the frontend", read_only=True)
@@ -77,17 +82,22 @@ def register(app: App) -> None:
     @ts.tool("frontend", title="Run end-to-end tests")
     async def frontend_e2e(project: str, install_browser: bool = True) -> dict[str, Any]:
         """Playwright end-to-end test in Chromium against the real backend (fresh SQLite database, migrated
-        and seeded) and the Vite dev server: sign up, browse every list and create every entity the default
-        role may create. install_browser downloads Chromium the first time (about 150 MB)."""
+        and seeded) and the app (the Vite dev server, or the Next.js production build): sign up, browse every
+        list and create every entity the default role may create. install_browser downloads Chromium the
+        first time (about 150 MB)."""
         return await svc.e2e(app.workspace, app.runner, _project(project), install_browser=install_browser)
 
     @ts.tool("frontend", title="Start the frontend dev server")
-    def frontend_run(project: str, port: int = 5173, backend_url: str | None = None) -> dict[str, Any]:
-        """Start Vite on 127.0.0.1:<port> in the background. /api is proxied to the backend (default
-        http://127.0.0.1:8000; start it with backend_run)."""
-        return svc.run(app.workspace, app.procs, _project(project), port=port, backend_url=backend_url)
+    def frontend_run(project: str, port: int | None = None, backend_url: str | None = None) -> dict[str, Any]:
+        """Start the dev server (Vite, default port 5173, or next dev, default port 3000) on 127.0.0.1:<port>
+        in the background. /api is proxied to the backend (default http://127.0.0.1:8000; start it with
+        backend_run)."""
+        p = _project(project)
+        return svc.run(
+            app.workspace, app.procs, p, port=port or svc.pack(p).dev_port, backend_url=backend_url
+        )
 
     @ts.tool("frontend", title="Stop the frontend dev server", idempotent=True)
     def frontend_stop(project: str) -> dict[str, Any]:
-        """Stop the Vite dev server started by frontend_run."""
+        """Stop the dev server started by frontend_run."""
         return app.procs.stop(f"{_project(project).slug}:frontend")

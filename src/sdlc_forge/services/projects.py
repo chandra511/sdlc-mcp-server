@@ -84,6 +84,32 @@ STACK_PRESETS: dict[str, dict[str, Any]] = {
         "database": {"engine": "postgresql"},
         "status": "available (stack pack: django)",
     },
+    "fastapi-nextjs-postgres": {
+        "description": "FastAPI + SQLAlchemy 2.0 + Alembic + PostgreSQL backend, "
+        "Next.js (App Router) + TypeScript frontend",
+        "backend": {
+            "framework": "fastapi",
+            "language": "python",
+            "orm": "sqlalchemy",
+            "migrations": "alembic",
+        },
+        "frontend": {"framework": "nextjs", "router": "app", "language": "typescript"},
+        "database": {"engine": "postgresql"},
+        "status": "available (stack packs: fastapi, nextjs)",
+    },
+    "django-nextjs-postgres": {
+        "description": "Django 5 + Django REST framework + PostgreSQL backend (Django migrations), "
+        "Next.js (App Router) + TypeScript frontend",
+        "backend": {
+            "framework": "django",
+            "language": "python",
+            "orm": "django",
+            "migrations": "django",
+        },
+        "frontend": {"framework": "nextjs", "router": "app", "language": "typescript"},
+        "database": {"engine": "postgresql"},
+        "status": "available (stack packs: django, nextjs)",
+    },
 }
 DEFAULT_PRESET = "fastapi-react-postgres"
 

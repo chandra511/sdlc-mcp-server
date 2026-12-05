@@ -244,12 +244,15 @@ def _compose_base(project: Project, found: list[str]) -> dict[str, Any]:
         **hardening,
     }
     if "frontend" in found:
+        fp = packs.frontend_pack(project)
+        fe_env = fp.container_env("http://backend:8000")
         services["frontend"] = {
             "image": image.replace("COMPONENT", "frontend"),
             "build": {"context": "../frontend"},
-            "ports": ["${PUBLIC_BIND:-127.0.0.1}:${PUBLIC_PORT:-8080}:8080"],
+            "ports": ["${PUBLIC_BIND:-127.0.0.1}:${PUBLIC_PORT:-8080}:" + str(fp.container_port)],
+            **({"environment": fe_env} if fe_env else {}),
             "depends_on": {"backend": {"condition": "service_healthy"}},
-            "tmpfs": ["/tmp"],  # noqa: S108 - a tmpfs mount inside the container
+            "tmpfs": list(fp.container_writable),
             "restart": "unless-stopped",
             "networks": ["internal"],
             **hardening,
@@ -540,6 +543,16 @@ spec:
 """
 
 
+def _helm_writable(deployment: str, paths: tuple[str, ...]) -> str:
+    """The deployment template with one emptyDir per writable path (the root filesystem is read-only)."""
+    names = ["tmp" if path == "/tmp" else f"writable-{i}" for i, path in enumerate(paths)]  # noqa: S108
+    mounts = ", ".join(f"{{name: {n}, mountPath: {path}}}" for n, path in zip(names, paths, strict=True))
+    volumes = ", ".join(f"{{name: {n}, emptyDir: {{}}}}" for n in names)
+    return deployment.replace(
+        "volumeMounts: [{name: tmp, mountPath: /tmp}]", f"volumeMounts: [{mounts}]"
+    ).replace("volumes: [{name: tmp, emptyDir: {}}]", f"volumes: [{volumes}]")
+
+
 def helm_generate(workspace: Workspace, project: Project, *, host: str) -> dict[str, Any]:
     found = require(project)
     if not re.fullmatch(r"[a-z0-9.-]{1,253}", host):
@@ -566,14 +579,12 @@ def helm_generate(workspace: Workspace, project: Project, *, host: str) -> dict[
             "annotations": {"cert-manager.io/cluster-issuer": "letsencrypt"},
         },
     }
+    fp = packs.frontend_pack(project)
     if "frontend" in found:
         values["frontend"] = {
             "image": {"repository": f"REGISTRY/{project.slug}-frontend", "tag": ""},
             "replicas": 2,
-            "resources": {
-                "requests": {"cpu": "20m", "memory": "32Mi"},
-                "limits": {"cpu": "200m", "memory": "128Mi"},
-            },
+            "resources": fp.container_resources,
         }
     files = {
         f"{base}/Chart.yaml": yaml.safe_dump(
@@ -608,14 +619,20 @@ def helm_generate(workspace: Workspace, project: Project, *, host: str) -> dict[
         ),
     }
     if "frontend" in found:
+        fe_env = fp.container_env("http://{{ .Release.Name }}-backend:8000")
+        env_block = "".join(
+            ["          env:\n"]
+            + [f"            - {{name: {k}, value: {json.dumps(v)}}}\n" for k, v in fe_env.items()]
+        )
         files[f"{base}/templates/frontend.yaml"] = (
-            HELM_DEPLOYMENT.replace("ENVBLOCK", "")
+            _helm_writable(HELM_DEPLOYMENT, fp.container_writable)
+            .replace("ENVBLOCK", env_block if fe_env else "")
             .replace("COMP", "frontend")
-            .replace("PORT", "8080")
-            .replace("READY", "/")
-            .replace("LIVE", "/")
+            .replace("PORT", str(fp.container_port))
+            .replace("READY", fp.probe_paths[0])
+            .replace("LIVE", fp.probe_paths[1])
             + "---\n"
-            + HELM_SERVICE.replace("COMP", "frontend").replace("PORT", "8080")
+            + HELM_SERVICE.replace("COMP", "frontend").replace("PORT", str(fp.container_port))
         )
     written = [
         workspace.write_text(workspace.project_path(project.slug, rel), text).path

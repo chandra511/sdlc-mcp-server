@@ -59,7 +59,7 @@ def _gh_backend(project: Project) -> dict[str, Any]:
     }
 
 
-def _gh_frontend() -> dict[str, Any]:
+def _gh_frontend(project: Project) -> dict[str, Any]:
     return {
         "name": "Frontend: lint, types, tests, build",
         "runs-on": "ubuntu-latest",
@@ -75,10 +75,7 @@ def _gh_frontend() -> dict[str, Any]:
                 },
             },
             {"run": "npm ci --no-audit --no-fund"},
-            {"name": "Lint", "run": "npm run lint"},
-            {"name": "Type-check", "run": "npm run typecheck"},
-            {"name": "Unit tests", "run": "npm test"},
-            {"name": "Build", "run": "npm run build"},
+            *({"name": name, "run": cmd} for name, cmd in packs.frontend_pack(project).ci_steps),
         ],
     }
 
@@ -221,7 +218,7 @@ def github_workflow(project: Project) -> dict[str, Any]:
     comps = containers.require(project)
     jobs: dict[str, Any] = {"backend": _gh_backend(project)}
     if "frontend" in comps:
-        jobs["frontend"] = _gh_frontend()
+        jobs["frontend"] = _gh_frontend(project)
         jobs["e2e"] = _gh_e2e()
     jobs["security"] = _gh_security("frontend" in comps)
     jobs["images"] = _gh_images(comps, project.slug)
@@ -297,10 +294,7 @@ def gitlab_pipeline(project: Project) -> dict[str, Any]:
             "script": [
                 "cd frontend",
                 "npm ci --no-audit --no-fund",
-                "npm run lint",
-                "npm run typecheck",
-                "npm test",
-                "npm run build",
+                *(cmd for _name, cmd in packs.frontend_pack(project).ci_steps),
             ],
         }
         doc["security:npm"] = {
