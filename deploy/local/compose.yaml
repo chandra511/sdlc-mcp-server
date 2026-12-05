@@ -1,0 +1,68 @@
+# Self-hosted forge for SDLC Forge: Gitea (git remote, issues, pull requests, container registry) and an
+# Actions runner. Everything is open source and runs on this machine; no accounts or subscriptions.
+#
+#   docker compose -f deploy/local/compose.yaml --env-file %USERPROFILE%\.sdlc-forge\forge.env up -d
+#
+# `scripts/forge-setup.py` creates the env file, the admin user, an API token and the runner registration.
+name: sdlc-forge-local
+
+services:
+  gitea:
+    image: gitea/gitea:1.27.3
+    restart: unless-stopped
+    environment:
+      USER_UID: "1000"
+      USER_GID: "1000"
+      GITEA__database__DB_TYPE: sqlite3
+      # localhost works from this machine and from CI job containers, which run on the Docker host network
+      # (runner.yaml), so clone URLs, links and the registry name are the same everywhere.
+      GITEA__server__ROOT_URL: http://localhost:${FORGE_HTTP_PORT:-3000}/
+      GITEA__server__HTTP_PORT: "3000"
+      GITEA__server__SSH_PORT: ${FORGE_SSH_PORT:-2222}
+      GITEA__server__SSH_LISTEN_PORT: "22"
+      GITEA__server__LFS_START_SERVER: "true"
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__security__SECRET_KEY: ${FORGE_SECRET_KEY:?run scripts/forge-setup.py first}
+      GITEA__security__INTERNAL_TOKEN: ${FORGE_INTERNAL_TOKEN:?run scripts/forge-setup.py first}
+      GITEA__service__DISABLE_REGISTRATION: "true"
+      GITEA__service__REQUIRE_SIGNIN_VIEW: "true"
+      GITEA__repository__DEFAULT_PRIVATE: private
+      GITEA__actions__ENABLED: "true"
+      GITEA__packages__ENABLED: "true"
+      GITEA__log__LEVEL: Warn
+      # Global runner registration token (Gitea >= 1.22), shared with the runner below.
+      GITEA_RUNNER_REGISTRATION_TOKEN: ${FORGE_RUNNER_TOKEN:?run scripts/forge-setup.py first}
+    ports:
+      - "127.0.0.1:${FORGE_HTTP_PORT:-3000}:3000"
+      - "127.0.0.1:${FORGE_SSH_PORT:-2222}:22"
+    volumes:
+      - gitea-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:3000/api/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  runner:
+    image: gitea/act_runner:0.6.1
+    restart: unless-stopped
+    depends_on:
+      gitea:
+        condition: service_healthy
+    # Host network, like the job containers it starts: the instance URL it hands to jobs (and their checkout)
+    # is then the same http://localhost:3000 everywhere.
+    network_mode: host
+    environment:
+      GITEA_INSTANCE_URL: http://localhost:${FORGE_HTTP_PORT:-3000}
+      GITEA_RUNNER_REGISTRATION_TOKEN: ${FORGE_RUNNER_TOKEN:?run scripts/forge-setup.py first}
+      GITEA_RUNNER_NAME: local-runner
+      CONFIG_FILE: /config/runner.yaml
+    volumes:
+      - runner-data:/data
+      - ./runner.yaml:/config/runner.yaml:ro
+      # Job containers run on this machine's Docker engine.
+      - /var/run/docker.sock:/var/run/docker.sock
+
+volumes:
+  gitea-data:
+  runner-data:

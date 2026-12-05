@@ -151,9 +151,10 @@ class TrackerAdapter(ABC):
 
 
 def _adapters() -> dict[str, type[TrackerAdapter]]:
+    from sdlc_forge.services.tracker_gitea import GiteaAdapter
     from sdlc_forge.services.tracker_github import GitHubAdapter
 
-    return {GitHubAdapter.name: GitHubAdapter}
+    return {GitHubAdapter.name: GitHubAdapter, GiteaAdapter.name: GiteaAdapter}
 
 
 def supported() -> list[str]:
@@ -167,9 +168,9 @@ def require_enabled(configured: str) -> str:
     """The ``providers.tracker`` setting decides whether sync is on and which provider it uses."""
     if configured == "internal":
         raise SDLCError(
-            "tracker sync is off: the 'tracker' setting is 'internal'. To sync with GitHub Issues set "
-            '[providers] tracker = "github" in sdlc-forge.toml (or SDLC_PROVIDERS__TRACKER=github) '
-            "and restart."
+            "tracker sync is off: the 'tracker' setting is 'internal'. To sync with GitHub Issues or a "
+            'self-hosted Gitea set [providers] tracker = "github" (or "gitea") in sdlc-forge.toml (or '
+            "SDLC_PROVIDERS__TRACKER=github|gitea) and restart."
         )
     if configured not in _adapters():
         raise SDLCError(f"tracker {configured!r} is not supported (supported: {', '.join(supported())})")

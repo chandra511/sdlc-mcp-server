@@ -68,8 +68,15 @@ class RunnerSettings(BaseModel):
 
 class ProviderSettings(BaseModel):
     deploy: str = "compose"
+    # "github" (gh CLI), "gitea" (self-hosted Gitea REST API) or "none"
     vcs_host: str = "none"
+    # "internal" (sync off), "github" or "gitea"
     tracker: str = "internal"
+    # Self-hosted Gitea (deploy/local/compose.yaml): git remote, issues, pull requests, Actions, registry.
+    gitea_url: str = "http://localhost:3000"
+    # File holding a Gitea API token (scripts/forge-setup.py writes ~/.sdlc-forge/gitea-token). The token
+    # itself is never stored in the config file or the state database.
+    gitea_token_file: Path | None = None
 
 
 class Settings(BaseSettings):
@@ -85,6 +92,9 @@ class Settings(BaseSettings):
     http_host: str = "127.0.0.1"
     http_port: int = 8765
     http_token: str | None = None
+    # A file holding the bearer token (scripts/service.py writes ~/.sdlc-forge/http-token), so the token is
+    # not stored in the config file itself. Used when http_token is not set.
+    http_token_file: Path | None = None
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     toolsets: list[str] = Field(default_factory=lambda: list(DEFAULT_TOOLSETS))
 
@@ -107,6 +117,13 @@ class Settings(BaseSettings):
         self.workspace_root = self.workspace_root.expanduser().resolve()
         if "core" not in self.toolsets:
             self.toolsets.insert(0, "core")
+        if not self.http_token and self.http_token_file is not None:
+            try:
+                self.http_token = (
+                    self.http_token_file.expanduser().read_text(encoding="utf-8").strip() or None
+                )
+            except OSError as e:
+                raise ValueError(f"cannot read http_token_file {self.http_token_file}: {e.strerror}") from e
         remote = self.http_host not in {"127.0.0.1", "localhost", "::1"}
         if self.transport == "streamable-http" and remote and not self.http_token:
             raise ValueError("http_token is required when the HTTP transport listens beyond localhost")

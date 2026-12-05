@@ -597,7 +597,46 @@ User stories and defects can be mirrored as GitHub Issues through the GitHub CLI
   to Jira. Issue refs are strings, so `APP-42` fits as well as `42`.
 - **Tested** against a stubbed `gh` that keeps an in-memory repository and applies the runner's real
   confirmation rules (no network): `tests/integration/test_phase9_tracker.py`. Not yet run against a real
-  GitHub repository.
+  GitHub repository (that needs a GitHub account); the same service code runs live against Gitea (below).
+- **Gitea instead of Jira:** Jira needs an Atlassian account, so the second adapter is the self-hosted, open-source
+  Gitea (`tracker = "gitea"`), described in the next section.
+
+### Self-hosted forge: Gitea (git remote, issues, PRs, Actions, registry)
+
+| Toolset | Tools |
+|---|---|
+| `vcs` | `forge_repo_create`, plus `git_push`, `pr_create`, `pr_status` routed to Gitea when `origin` is on it |
+| `cicd` | `ci_generate provider="gitea-actions"` |
+| `tracker` | the tracker tools with `tracker = "gitea"` |
+
+`scripts/forge-setup.py` starts Gitea 1.27 and an act_runner from `deploy/local/compose.yaml`, creates an
+admin user and tokens in `~/.sdlc-forge/`, and logs Docker in to Gitea's container registry. Then:
+- **Repository:** `forge_repo_create` creates the project's repository (private by default), sets `origin`,
+  and stores the registry login as the Actions secrets the pipeline uses. Pushes send the API token through
+  git's `GIT_CONFIG_*` environment, never on the command line or in `.git/config`.
+- **Issues:** the Gitea adapter (`services/tracker_gitea.py`) maps labels to ids and represents "closed as not
+  planned" (which Gitea lacks) with a `not-planned` label. Every write goes through `services/gitea.py`, which
+  refuses POST/PATCH/PUT/DELETE without the user's confirmation and only talks to `providers.gitea_url`.
+- **Pull requests:** `pr_create` / `pr_status` use Gitea's API (`pr_status` also lists recent CI runs).
+- **CI:** the GitHub Actions pipeline adapted for act_runner: Gitea registry, the gitleaks binary, Trivy from
+  its image (trivy-action's setup step sends the job token to github.com), `upload-artifact@v3`, and
+  production deploys only from a manual run on `main`.
+- **Image hygiene:** generated runtime images apply OS security updates at build time (`apt-get upgrade` /
+  `apk upgrade`) and the frontend serves from `nginx-unprivileged:1.31-alpine`; the scan blocks on fixable
+  HIGH/CRITICAL findings, and older bases failed it (7 findings in the backend, 78 in the frontend).
+- **Gitleaks config:** the code writer adds a `.gitleaks.toml` to generated projects. It extends the default
+  rules and ignores only `.sdlc/generated.json`, whose file hashes (next to names like `auth.py`) were
+  reported as API keys, so every generated project with auth failed its secret scan.
+- **Verified live** on the Bakery sample:
+  - repository created and pushed;
+  - every job green on Gitea Actions: backend, frontend, Playwright e2e, security, image build/scan/push
+    (both images in the Gitea registry) and the staging deploy;
+  - stories and defects pushed as issues, then closes and comments pulled back.
+
+  `tests/integration/test_phase10_gitea.py` covers this against an in-process fake Gitea, plus a live round
+  trip with `SDLC_SLOW_TESTS=1`.
+
+Setup, service mode and the Linux equivalent are in [docs/going-live.md](docs/going-live.md).
 
 **Not yet (rest of Phase 9):**
 - **Integrations and stacks:** a Jira tracker adapter, a pluggable frontend pack (Next.js), more backend
@@ -663,7 +702,17 @@ python -m venv .venv
 $env:SDLC_HTTP_TOKEN = "<a long random string>"
 .venv\Scripts\sdlc-forge serve --config sdlc-forge.toml --transport streamable-http
 ```
-The endpoint is `http://127.0.0.1:8765/mcp`, and every request needs `Authorization: Bearer <token>`.
+The endpoint is `http://127.0.0.1:8765/mcp`, and every request needs `Authorization: Bearer <token>`. The token
+can also come from a file (`http_token_file`), and `serve --log-file` writes a rotated log instead of stderr.
+
+### Live service
+
+```powershell
+.venv\Scripts\python scriptsorge-setup.py               # Gitea + Actions runner (Docker)
+.venv\Scripts\python scripts\service.py install            # SDLC Forge at logon, restarted on failure
+.venv\Scripts\python scripts\service.py mcp-json D:\work  # .mcp.json for project-scoped MCP clients
+```
+See [docs/going-live.md](docs/going-live.md).
 
 ## Development
 

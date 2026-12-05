@@ -92,6 +92,67 @@ def register(app: App) -> None:
         URL)."""
         return await vcs.remote_add(app.workspace, app.runner, proj(project), name=name, url=url)
 
+    @ts.tool("vcs", title="Create the repository on the self-hosted Gitea")
+    async def forge_repo_create(
+        project: str,
+        name: str | None = None,
+        owner: str | None = None,
+        private: bool = True,
+        confirm_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Create the project's repository on the self-hosted Gitea (providers.gitea_url; start it with
+        scripts/forge-setup.py) and make it the `origin` remote. Gitea then serves as git remote, issue
+        tracker (tracker = "gitea"), pull requests, CI (ci_generate provider="gitea-actions") and container
+        registry. Defaults: owner = the token's user, name = the project slug. Needs confirmation."""
+        from sdlc_forge.services import gitea
+
+        p = proj(project)
+        me = await gitea.whoami()
+        owner = owner or str(me["login"])
+        name = name or p.slug
+        gitea.split_repo(f"{owner}/{name}")
+        existing = await gitea.repo(owner, name)
+        url = f"{gitea.CONFIG.base}/{owner}/{name}.git"
+        gate = app.confirm_gate(
+            "forge_repo_create",
+            {"project": project, "owner": owner, "name": name, "private": private},
+            f"{'Use the existing' if existing else 'Create a ' + ('private' if private else 'public')} "
+            f"repository {owner}/{name} on {gitea.CONFIG.base}, set it as the origin remote, and store the "
+            "registry login as its Actions secrets REGISTRY_USER / REGISTRY_TOKEN (when a registry token "
+            "exists).",
+            confirm_token,
+        )
+        if gate is not None:
+            return gate
+        repo = existing or await gitea.repo_create(owner, name, private=private, description=p.name)
+        secrets_set = []
+        registry_token = gitea.CONFIG.registry_token()
+        if registry_token:
+            await gitea.secret_set(owner, name, "REGISTRY_USER", str(me["login"]))
+            await gitea.secret_set(owner, name, "REGISTRY_TOKEN", registry_token)
+            secrets_set = ["REGISTRY_USER", "REGISTRY_TOKEN"]
+        root = vcs.repo_root(app.workspace, p)
+        current = (await vcs.remotes(app.runner, root)).get("origin")
+        if current is None:
+            await vcs.remote_add(app.workspace, app.runner, p, name="origin", url=url)
+        elif current != url:
+            return {
+                "repository": repo.get("html_url"),
+                "created": existing is None,
+                "actions_secrets": secrets_set,
+                "remote": "unchanged",
+                "note": f"origin already points at {current}; add this one with remote_add",
+            }
+        return {
+            "repository": repo.get("html_url"),
+            "clone_url": url,
+            "created": existing is None,
+            "actions_secrets": secrets_set,
+            "remote": "origin",
+            "next": "git_push (needs confirmation); ci_generate provider='gitea-actions'; "
+            "tracker_link repo='" + f"{owner}/{name}'",
+        }
+
     @ts.tool("vcs", title="Push", destructive=True, open_world=True)
     async def git_push(
         project: str,
@@ -126,8 +187,9 @@ def register(app: App) -> None:
         body: str | None = None,
         confirm_token: str | None = None,
     ) -> dict[str, Any]:
-        """Open a pull request with the GitHub CLI. Without `body`, it is written from the linked task, the
-        commits and the latest test results. Opening a PR is visible to others, so it needs confirmation."""
+        """Open a pull request: on the self-hosted Gitea when `origin` points at it, otherwise with the GitHub
+        CLI. Without `body`, it is written from the linked task, the commits and the latest test results.
+        Opening a PR is visible to others, so it needs confirmation."""
         with app.db.session() as s:
             p = get_project(s, project)
             gate = app.confirm_gate(
@@ -144,7 +206,8 @@ def register(app: App) -> None:
 
     @ts.tool("vcs", title="Pull request status", read_only=True, open_world=True)
     async def pr_status(project: str) -> dict[str, Any]:
-        """Pull requests for the current branch and ones awaiting your review (GitHub CLI)."""
+        """Pull requests for the current branch: open PRs and recent CI runs on the self-hosted Gitea, or
+        `gh pr status` for GitHub."""
         return await vcs.pr_status(app.workspace, app.runner, proj(project))
 
     @ts.tool("vcs", title="Write CODEOWNERS")
@@ -240,7 +303,7 @@ def register(app: App) -> None:
     # ---- CI/CD ----------------------------------------------------------------------------------
     @ts.tool("cicd", title="Generate the CI/CD pipeline")
     def ci_generate(
-        project: str, provider: Literal["github-actions", "gitlab"] = "github-actions"
+        project: str, provider: Literal["github-actions", "gitea-actions", "gitlab"] = "github-actions"
     ) -> dict[str, Any]:
         """Write the pipeline: backend lint/types/migrations/tests with coverage against PostgreSQL, frontend
         lint/types/tests/build, Playwright e2e, security (gitleaks, pip-audit, bandit, npm audit), image build

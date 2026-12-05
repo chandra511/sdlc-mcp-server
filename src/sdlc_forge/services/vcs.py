@@ -14,6 +14,7 @@ from sdlc_forge.core.errors import SDLCError
 from sdlc_forge.core.runner import Runner
 from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import Project, Task, UserStory
+from sdlc_forge.services import gitea
 from sdlc_forge.services.common import get_by_key
 
 CONVENTIONAL = re.compile(
@@ -303,11 +304,16 @@ async def remote_add(
     root = repo_root(workspace, project)
     if not re.fullmatch(r"[\w-]{1,40}", name):
         raise SDLCError("remote name must be letters, digits, '-' or '_'")
-    if not _REMOTE.match(url) or (
-        "@" in url.split("://", 1)[-1].split("/", 1)[0] and url.startswith("https://")
+    on_gitea = gitea.is_gitea_url(url)
+    if on_gitea:
+        gitea.split_repo(url)  # owner/name on the configured Gitea (plain http is fine there: it is local)
+    if not on_gitea and (
+        not _REMOTE.match(url)
+        or ("@" in url.split("://", 1)[-1].split("/", 1)[0] and url.startswith("https://"))
     ):
         raise SDLCError(
-            "url must be https://host/owner/repo(.git) or git@host:owner/repo(.git), without credentials"
+            "url must be https://host/owner/repo(.git) or git@host:owner/repo(.git), without credentials, "
+            f"or a repository URL on the configured Gitea ({gitea.CONFIG.base}/owner/repo.git)"
         )
     res = await _git(runner, root, "remote", "add", name, url)
     if not res.ok:
@@ -333,7 +339,18 @@ async def push(
     if not branch or not _SAFE_REF.match(branch) or not re.fullmatch(r"[\w-]{1,40}", remote):
         raise SDLCError("invalid remote or branch")
     args = ["push", "-u", remote, branch] + (["--follow-tags"] if tags else [])
-    res = await _git(runner, root, *args, confirmed=True, timeout=300)
+    url = (await remotes(runner, root)).get(remote, "")
+    if gitea.is_gitea_url(url):
+        # token via GIT_CONFIG_* environment: never on the command line or in .git/config
+        res = await runner.run(
+            ["git", *args],
+            cwd=root,
+            timeout=300,
+            confirmed=True,
+            env={**NO_PROMPT, **gitea.git_auth_env()},
+        )
+    else:
+        res = await _git(runner, root, *args, confirmed=True, timeout=300)
     if not res.ok:
         raise _fail(res, "git push")
     return {
@@ -364,11 +381,20 @@ async def pr_create(
     body: str | None,
 ) -> dict[str, Any]:
     root = repo_root(workspace, project)
-    _gh()
+    origin = (await remotes(runner, root)).get("origin", "")
+    if not gitea.is_gitea_url(origin):
+        _gh()
     if not CONVENTIONAL.match(title):
         raise SDLCError("the PR title becomes the squash-merge commit: use Conventional Commits format")
     st = await status(workspace, runner, project)
     text = body or await pr_body(s, workspace, runner, project, branch=st["branch"] or "", base=base)
+    if gitea.is_gitea_url(origin):
+        owner, name = gitea.split_repo(origin)
+        if not st["branch"] or not _SAFE_REF.match(st["branch"]) or not _SAFE_REF.match(base):
+            raise SDLCError("invalid branch")
+        return await gitea.pr_create(
+            owner, name, head=st["branch"], base=base, title=title, body=text, draft=draft
+        )
     body_file = workspace.project_path(project.slug, ".sdlc/pr-body.md")
     workspace.write_text(body_file, text)
     args = ["gh", "pr", "create", "--title", title, "--base", base, "--body-file", str(body_file)]
@@ -407,6 +433,17 @@ async def pr_body(
 
 async def pr_status(workspace: Workspace, runner: Runner, project: Project) -> dict[str, Any]:
     root = repo_root(workspace, project)
+    origin = (await remotes(runner, root)).get("origin", "")
+    if gitea.is_gitea_url(origin):
+        owner, name = gitea.split_repo(origin)
+        branch = (await status(workspace, runner, project))["branch"]
+        mine = await gitea.pr_list(owner, name, head=branch)
+        return {
+            "host": "gitea",
+            "currentBranch": mine[0] if mine else None,
+            "open": await gitea.pr_list(owner, name, head=None),
+            "ci": await gitea.workflow_runs(owner, name, limit=5),
+        }
     _gh()
     res = await runner.run(
         ["gh", "pr", "status", "--json", "number,title,state,url,reviewDecision"],

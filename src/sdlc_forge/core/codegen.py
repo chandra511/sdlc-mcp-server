@@ -24,6 +24,18 @@ from sdlc_forge.core.workspace import Workspace
 
 Mode = Literal["owned", "once"]
 MANIFEST = ".sdlc/generated.json"
+GITLEAKS_CONFIG = ".gitleaks.toml"
+# The manifest maps generated file names (auth.py, tokens.ts...) to content hashes, which gitleaks' generic
+# API-key rule reports as secrets. Projects get this config (default rules + that one path) unless they have
+# their own; it is read by the pre-commit hook, gitleaks in CI and secret_scan.
+GITLEAKS_TOML = r"""# Created by SDLC Forge; yours to edit.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "SDLC Forge bookkeeping: content hashes of generated files, not secrets"
+paths = ['''^\.sdlc/generated\.json$''']
+"""
 _REGION = re.compile(
     r"(?P<indent>[ \t]*)(?P<c>#|//) sdlc-forge:begin (?P<id>[\w.:-]+)\n"
     r"(?P<body>.*?)(?P=indent)(?P=c) sdlc-forge:end (?P=id)",
@@ -141,4 +153,7 @@ class CodeWriter:
             report.conflicts.append(f.path)
         if not dry_run:
             self.workspace.write_text(self.manifest_path, json.dumps(self.manifest, indent=2, sort_keys=True))
+            leaks = self._path(GITLEAKS_CONFIG)
+            if not leaks.exists():
+                self.workspace.write_text(leaks, GITLEAKS_TOML)
         return report

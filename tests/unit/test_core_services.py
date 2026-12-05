@@ -122,6 +122,55 @@ def test_config_requires_token_for_remote_http(tmp_path: Path) -> None:
         load_settings(workspace_root=tmp_path, transport="streamable-http", http_host="0.0.0.0")
 
 
+def test_http_token_can_come_from_a_file(tmp_path: Path) -> None:
+    token = tmp_path / "http-token"
+    token.write_text("s3cret-token\n")
+    s = load_settings(
+        workspace_root=tmp_path, transport="streamable-http", http_host="0.0.0.0", http_token_file=token
+    )
+    assert s.http_token == "s3cret-token"
+    with pytest.raises(ValueError, match="cannot read http_token_file"):
+        load_settings(workspace_root=tmp_path, http_token_file=tmp_path / "missing")
+
+
+def test_serve_log_file_and_bearer_guard(tmp_path: Path) -> None:
+    import asyncio
+    import logging
+
+    from sdlc_forge import cli
+
+    root = logging.getLogger()
+    saved = root.handlers[:]
+    try:
+        root.handlers.clear()
+        log = tmp_path / "logs" / "service.log"
+        cli._setup_logging("INFO", str(log))
+        logging.getLogger("sdlc_forge.test").info("hello service")
+        for h in root.handlers:
+            h.flush()
+        assert "hello service" in log.read_text(encoding="utf-8")
+    finally:
+        for h in root.handlers:
+            h.close()
+        root.handlers[:] = saved
+
+    seen: list[int] = []
+
+    async def inner(scope: dict[str, object], receive: object, send: object) -> None:
+        seen.append(1)
+
+    guarded = cli._bearer_guard(inner, "tok")
+    sent: list[dict[str, object]] = []
+
+    async def send(msg: dict[str, object]) -> None:
+        sent.append(msg)
+
+    asyncio.run(guarded({"type": "http", "headers": [(b"authorization", b"Bearer nope")]}, None, send))
+    assert sent[0]["status"] == 401 and seen == []
+    asyncio.run(guarded({"type": "http", "headers": [(b"authorization", b"Bearer tok")]}, None, send))
+    assert seen == [1]
+
+
 def test_missing_config_file(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         load_settings(tmp_path / "nope.toml")
