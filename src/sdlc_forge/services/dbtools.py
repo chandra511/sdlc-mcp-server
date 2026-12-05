@@ -74,14 +74,7 @@ async def _run(
     timeout: float = 300,
     confirmed: bool = False,
 ) -> Any:
-    py = be._require_venv(workspace, project)
-    return await runner.run(
-        [str(py), *cmd.args],
-        cwd=be.backend_dir(workspace, project),
-        timeout=timeout,
-        confirmed=confirmed,
-        env=cmd.env or None,
-    )
+    return await be.run_command(workspace, runner, project, cmd, timeout=timeout, confirmed=confirmed)
 
 
 def versions_dir(workspace: Workspace, project: Project) -> Path:
@@ -230,12 +223,7 @@ async def seed(
         raise SDLCError("seed data is only for the dev environment")
     if not 1 <= count <= 1000:
         raise SDLCError("count must be 1-1000")
-    py = be._require_venv(workspace, project)
-    res = await runner.run(
-        [str(py), "-m", "app.seed", "--count", str(count)],
-        cwd=be.backend_dir(workspace, project),
-        timeout=300,
-    )
+    res = await be.run_command(workspace, runner, project, be.pack(project).seed_command(count), timeout=300)
     return {"ok": res.ok, **be._brief(res)}
 
 
@@ -249,12 +237,15 @@ async def query(
     ):
         raise SDLCError("the statement contains a write keyword; db_query is read-only")
     url = database_url(s, workspace, project, env_name)
-    py = be._require_venv(workspace, project)
-    script = workspace.project_path(project.slug, ".sdlc/scripts/db_query.py")
-    workspace.write_text(script, be.pack(project).query_script)
-    res = await runner.run(
-        [str(py), str(script), url, sql.strip().rstrip(";"), str(max(1, min(limit, 500)))],
-        cwd=be.backend_dir(workspace, project),
+    res = await be.run_script(
+        workspace,
+        runner,
+        project,
+        "db_query",
+        be.pack(project).query_script,
+        url,
+        sql.strip().rstrip(";"),
+        str(max(1, min(limit, 500))),
         timeout=60,
     )
     if not res.ok:

@@ -474,17 +474,24 @@ def _shape(path: str) -> str:
     return re.sub(r"\{[^}]+\}", "{}", "/" + path.strip("/"))
 
 
-def scan_routes(root: Path) -> list[dict[str, str]]:
+_SKIP_PARTS = {".venv", "venv", "node_modules", "migrations", "__pycache__", "dist", "tests"}
+
+
+def scan_routes(root: Path, route_scan: tuple[str, str] | None = None) -> list[dict[str, str]]:
+    """Route registrations found by a static scan: ``route_scan`` is the backend pack's (glob, regex with
+    groups router, method, path); the default finds FastAPI-style ``@router.get("/path"`` decorators."""
+    pattern, regex = route_scan or ("**/*.py", _ROUTE_DECORATOR.pattern)
+    decorator = re.compile(regex)
     found = []
-    for py in sorted(root.rglob("*.py")):
-        if any(part in {".venv", "venv", "node_modules", "migrations", "__pycache__"} for part in py.parts):
+    for py in sorted(root.glob(pattern)):
+        if any(part in _SKIP_PARTS for part in py.relative_to(root).parts):
             continue
         try:
             text = py.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
         prefixes = dict(_ROUTER_PREFIX.findall(text))
-        for var, method, path in _ROUTE_DECORATOR.findall(text):
+        for var, method, path in decorator.findall(text):
             full = prefixes.get(var, "") + path
             found.append(
                 {
@@ -510,7 +517,9 @@ def drift(s: Session, workspace: Workspace, project: Project) -> dict[str, Any]:
             "status": "no-backend",
             "note": "No backend/ folder yet; drift is checked once code exists (Phase 3).",
         }
-    impl = scan_routes(backend)
+    from sdlc_forge.services import packs
+
+    impl = scan_routes(backend, packs.backend_pack(project).route_scan)
     prefixes = {p for f in impl for p in f["include_prefixes"].split(",") if p}
     impl_shapes: dict[tuple[str, str], str] = {}
     for f in impl:

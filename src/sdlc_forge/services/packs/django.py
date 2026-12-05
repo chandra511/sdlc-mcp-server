@@ -21,8 +21,9 @@ from sdlc_forge.db.models import ApiEndpoint, DataEntity, Project
 from sdlc_forge.services import codegen_django as dj
 from sdlc_forge.services import codegen_python as cg
 from sdlc_forge.services import datamodel, migration_review
-from sdlc_forge.services.packs.base import BackendPack, Command, Design, GovernanceMarker
+from sdlc_forge.services.packs.base import Command, Design, GovernanceMarker
 from sdlc_forge.services.packs.fastapi import append_stubs
+from sdlc_forge.services.packs.python import PythonBackendPack
 
 BACKEND = "backend"
 STATIC: list[tuple[str, str, str]] = [
@@ -123,7 +124,7 @@ def migration_name(message: str) -> str:
     return name or "change"
 
 
-class DjangoPack(BackendPack):
+class DjangoPack(PythonBackendPack):
     framework: ClassVar[str] = "django"
     title: ClassVar[str] = "Django 5.2 + Django REST framework"
     template_dir: ClassVar[str] = "backend-django"
@@ -283,6 +284,7 @@ class DjangoPack(BackendPack):
     def e2e_commands(self) -> dict[str, list[str]]:
         return {
             "migrate": ["manage.py", "migrate", "--noinput"],
+            "seed": ["-m", "app.seed", "--count", "3", "--force"],
             "serve": ["manage.py", "runserver", "127.0.0.1:{port}", "--noreload"],
         }
 

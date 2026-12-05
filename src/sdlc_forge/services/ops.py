@@ -30,7 +30,7 @@ from sdlc_forge.core.templates import render as render_template
 from sdlc_forge.core.vault import Vault
 from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import Defect, Finding, Incident, Project
-from sdlc_forge.services import containers, packs
+from sdlc_forge.services import containers, packs, toolparse
 from sdlc_forge.services import environments as envs
 from sdlc_forge.services.common import get_by_key, next_key, to_dict
 from sdlc_forge.services.projects import ensure_ignored
@@ -1237,48 +1237,21 @@ async def dr_drill(
 # ---- dependencies and the maintenance report -------------------------------------------------------------
 
 
-def _semver_kind(old: str, new: str) -> str:
-    a, b = old.split("."), new.split(".")
-    if a[:1] != b[:1]:
-        return "major"
-    if a[:2] != b[:2]:
-        return "minor"
-    return "patch"
-
-
 async def dependency_updates(workspace: Workspace, runner: Runner, project: Project) -> dict[str, Any]:
     root = workspace.project_dir(project.slug)
     out: dict[str, Any] = {}
-    venv_py = Runner.venv_python(root / "backend" / ".venv")
-    if venv_py.is_file():
+    backend_pack = packs.backend_pack(project)
+    runtime = backend_pack.runtime(root / "backend")
+    if runtime is not None:
+        cmd = backend_pack.outdated_command()
         res = await runner.run(
-            [
-                str(venv_py),
-                "-m",
-                "pip",
-                "list",
-                "--outdated",
-                "--format",
-                "json",
-                "--disable-pip-version-check",
-            ],
-            cwd=root / "backend",
-            timeout=300,
+            [cmd.program or runtime, *cmd.args], cwd=root / "backend", timeout=300, env=cmd.env or None
         )
-        try:
-            rows = json.loads(res.stdout or "[]")
-            out["backend"] = [
-                {
-                    "package": r["name"],
-                    "current": r["version"],
-                    "latest": r["latest_version"],
-                    "kind": _semver_kind(r["version"], r["latest_version"]),
-                }
-                for r in rows
-                if r["name"].lower() not in ("pip", "setuptools", "wheel")
-            ]
-        except (json.JSONDecodeError, KeyError):
+        rows = toolparse.parse_outdated(backend_pack.ecosystem, res.stdout)
+        if rows is None:
             out["backend_error"] = (res.stderr or res.stdout).strip()[-300:]
+        else:
+            out["backend"] = rows
     if (root / "frontend" / "package.json").is_file():
         res = await runner.run(["npm", "outdated", "--json"], cwd=root / "frontend", timeout=300)
         try:  # npm exits 1 when something is outdated
@@ -1289,7 +1262,7 @@ async def dependency_updates(workspace: Workspace, runner: Runner, project: Proj
                     "current": v.get("current"),
                     "wanted": v.get("wanted"),
                     "latest": v.get("latest"),
-                    "kind": _semver_kind(v.get("current") or "0", v.get("latest") or "0"),
+                    "kind": toolparse.semver_kind(v.get("current") or "0", v.get("latest") or "0"),
                 }
                 for name, v in sorted(doc.items())
             ]

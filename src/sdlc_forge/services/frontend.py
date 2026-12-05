@@ -85,7 +85,9 @@ def _context(project: Project) -> dict[str, Any]:
     e2e = be.pack(project).e2e_commands()
     return {
         "e2e_migrate": _js_args(e2e["migrate"]),
+        "e2e_seed": _js_args(e2e["seed"]),
         "e2e_serve": _js_args(e2e["serve"]),
+        "e2e_runtime": be.pack(project).e2e_runtime_js(),
         "name": project.name,
         "slug": project.slug,
         "version": project.version,
@@ -305,7 +307,7 @@ async def e2e(
     workspace: Workspace, runner: Runner, project: Project, *, install_browser: bool
 ) -> dict[str, Any]:
     _require_modules(workspace, project)
-    be._require_venv(workspace, project)
+    be.require_runtime(workspace, project)
     steps = []
     if install_browser:
         res = await runner.run(

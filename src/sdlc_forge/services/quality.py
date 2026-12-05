@@ -17,8 +17,12 @@ from sdlc_forge.db.models import Project
 from sdlc_forge.services import backend as be
 from sdlc_forge.services import findings as fnd
 from sdlc_forge.services import frontend as fe
+from sdlc_forge.services import toolparse
+from sdlc_forge.services.packs import ToolRun
 
 COMPLEXITY_LIMIT = 10
+_MYPY = toolparse._MYPY  # the output patterns, kept here for callers and tests
+_TSC = toolparse._TSC
 
 
 def targets(project: Project, which: str) -> list[str]:
@@ -54,40 +58,17 @@ def _node(workspace: Workspace, project: Project, script: str) -> str:
     return str(path)
 
 
-# ---- lint -----------------------------------------------------------------------------------
+# ---- running tools ---------------------------------------------------------------------------
 
 
-async def _ruff(
-    workspace: Workspace, runner: Runner, project: Project, *, fix: bool, select_rules: str | None = None
-) -> tuple[Any, list[dict[str, Any]]]:
-    py = be._require_venv(workspace, project)
-    args = [str(py), "-m", "ruff", "check", ".", "--output-format", "json", "--exit-zero"]
-    if fix:
-        args.append("--fix")
-    if select_rules:
-        args += ["--select", select_rules, "--config", f"lint.mccabe.max-complexity={COMPLEXITY_LIMIT}"]
-    res = await runner.run(args, cwd=be.backend_dir(workspace, project), timeout=600)
-    items = []
-    try:
-        data = json.loads(res.stdout or "[]")
-    except ValueError:
-        data = []
-    for x in data:
-        code = x.get("code") or "syntax"
-        sev = (
-            "high"
-            if code.startswith(("F", "E9")) or code == "syntax"
-            else ("medium" if code.startswith(("S", "B")) else "low")
-        )
-        items.append(
-            {
-                "rule": f"ruff:{code}",
-                "severity": sev,
-                "title": x.get("message", ""),
-                "file": _rel(workspace, project, x.get("filename", ""), "backend"),
-                "line": (x.get("location") or {}).get("row"),
-            }
-        )
+async def _backend_tool(
+    workspace: Workspace, runner: Runner, project: Project, tool: ToolRun
+) -> tuple[Any, list[dict[str, Any]] | None]:
+    """Run one of the backend pack's tools and parse its output (None: unreadable output)."""
+    res = await be.run_command(workspace, runner, project, tool.command, timeout=tool.timeout)
+    items = toolparse.parse(
+        tool.format, res.stdout, lambda path: _rel(workspace, project, path, "backend"), "backend"
+    )
     return res, items
 
 
@@ -97,23 +78,13 @@ async def _eslint(
     eslint = _node(workspace, project, "eslint/bin/eslint.js")
     args = ["node", eslint, ".", "-f", "json", *(["--fix"] if fix else []), *(extra or [])]
     res = await runner.run(args, cwd=fe.frontend_dir(workspace, project), timeout=600)
-    items = []
-    try:
-        data = json.loads(res.stdout or "[]")
-    except ValueError:
-        data = []
-    for file in data:
-        for m in file.get("messages", []):
-            items.append(
-                {
-                    "rule": f"eslint:{m.get('ruleId') or 'parse'}",
-                    "severity": "high" if m.get("severity") == 2 else "low",
-                    "title": m.get("message", ""),
-                    "file": _rel(workspace, project, file.get("filePath", ""), "frontend"),
-                    "line": m.get("line"),
-                }
-            )
-    return res, items
+    items = toolparse.eslint_json(
+        res.stdout, lambda path: _rel(workspace, project, path, "frontend"), "frontend"
+    )
+    return res, items or []
+
+
+# ---- lint -----------------------------------------------------------------------------------
 
 
 async def lint(
@@ -121,11 +92,13 @@ async def lint(
 ) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for t in targets(project, target):
-        res, items = (
-            await _ruff(workspace, runner, project, fix=fix)
-            if t == "backend"
-            else await _eslint(workspace, runner, project, fix=fix)
-        )
+        if t == "backend":
+            tool = be.pack(project).lint_tool(fix=fix)
+            res, parsed = await _backend_tool(workspace, runner, project, tool)
+            items, tool_name = parsed or [], tool.tool
+        else:
+            res, items = await _eslint(workspace, runner, project, fix=fix)
+            tool_name = "eslint"
         if not res.ok and not items:
             out[t] = {"ok": False, "error": "linter failed to run", **be._brief(res)}
             continue
@@ -134,7 +107,7 @@ async def lint(
             s,
             project,
             category="lint",
-            tool="ruff" if t == "backend" else "eslint",
+            tool=tool_name,
             target=t,
             ok=not errors,
             summary={"problems": len(items), "errors": len(errors)},
@@ -148,25 +121,20 @@ async def format_code(
     s: Session, workspace: Workspace, runner: Runner, project: Project, *, check: bool
 ) -> dict[str, Any]:
     targets(project, "backend")
-    py = be._require_venv(workspace, project)
-    bdir = be.backend_dir(workspace, project)
+    bp = be.pack(project)
     manifest_before = _hashes(workspace, project)
-    args = [str(py), "-m", "ruff", "format", "."] + (["--check"] if check else [])
-    res = await runner.run(args, cwd=bdir, timeout=300)
+    results = [
+        await be.run_command(workspace, runner, project, cmd, timeout=300)
+        for cmd in bp.format_commands(check=check)
+    ]
+    res = results[0]
     if not check:
-        imports = await runner.run(
-            [str(py), "-m", "ruff", "check", ".", "--select", "I", "--fix", "--exit-zero"],
-            cwd=bdir,
-            timeout=300,
-        )
-        _ = imports
         _refresh_manifest(workspace, project, manifest_before)
-    changed = re.findall(r"^Would reformat: (.+)$", res.stdout + res.stderr, re.M) if check else []
-    summary = re.search(r"(\d+) files? (?:would be )?reformatted", res.stdout + res.stderr)
+    files, changed = bp.format_summary(res.stdout + res.stderr, check=check)
     return {
         "ok": res.ok,
         "check": check,
-        "files": int(summary.group(1)) if summary else 0,
+        "files": files,
         "would_reformat": changed[:50],
         "note": "Frontend formatting is ESLint's job here (quality_lint with fix=true).",
     }
@@ -198,39 +166,16 @@ def _refresh_manifest(workspace: Workspace, project: Project, untouched: dict[st
 
 # ---- type checking ----------------------------------------------------------------------------
 
-_MYPY = re.compile(
-    r"^(?P<file>[^:\n]+\.py):(?P<line>\d+):(?:\d+:)? (?P<sev>error|note): "
-    r"(?P<msg>.+?)(?:  \[(?P<code>[\w-]+)\])?$",
-    re.M,
-)
-_TSC = re.compile(r"^(?P<file>[^(\n]+)\((?P<line>\d+),\d+\): error (?P<code>TS\d+): (?P<msg>.+)$", re.M)
-
 
 async def typecheck(
     s: Session, workspace: Workspace, runner: Runner, project: Project, *, target: str
 ) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for t in targets(project, target):
-        items: list[dict[str, Any]] = []
         if t == "backend":
-            py = be._require_venv(workspace, project)
-            res = await runner.run(
-                [str(py), "-m", "mypy", "app", "--no-color-output", "--no-error-summary"],
-                cwd=be.backend_dir(workspace, project),
-                timeout=900,
-            )
-            for m in _MYPY.finditer(res.stdout):
-                if m.group("sev") == "error":
-                    items.append(
-                        {
-                            "rule": f"mypy:{m.group('code') or 'error'}",
-                            "severity": "high",
-                            "title": m.group("msg"),
-                            "file": _rel(workspace, project, m.group("file"), "backend"),
-                            "line": int(m.group("line")),
-                        }
-                    )
-            tool = "mypy"
+            tool_run = be.pack(project).typecheck_tool()
+            res, parsed = await _backend_tool(workspace, runner, project, tool_run)
+            items, tool = parsed or [], tool_run.tool
         else:
             tsc = _node(workspace, project, "typescript/bin/tsc")
             res = await runner.run(
@@ -238,16 +183,12 @@ async def typecheck(
                 cwd=fe.frontend_dir(workspace, project),
                 timeout=900,
             )
-            for m in _TSC.finditer(res.stdout):
-                items.append(
-                    {
-                        "rule": f"tsc:{m.group('code')}",
-                        "severity": "high",
-                        "title": m.group("msg"),
-                        "file": _rel(workspace, project, m.group("file"), "frontend"),
-                        "line": int(m.group("line")),
-                    }
+            items = (
+                toolparse.tsc_text(
+                    res.stdout, lambda path: _rel(workspace, project, path, "frontend"), "frontend"
                 )
+                or []
+            )
             tool = "tsc"
         ok = res.exit_code == 0 and not items
         if not ok and not items:
@@ -280,8 +221,9 @@ async def complexity(
     out: dict[str, Any] = {}
     for t in targets(project, target):
         if t == "backend":
-            _res, items = await _ruff(workspace, runner, project, fix=False, select_rules="C901")
-            tool = "ruff-c901"
+            tool_run = be.pack(project).complexity_tool(COMPLEXITY_LIMIT)
+            _res, parsed = await _backend_tool(workspace, runner, project, tool_run)
+            items, tool = parsed or [], tool_run.tool
         else:
             _res, items = await _eslint(
                 workspace,

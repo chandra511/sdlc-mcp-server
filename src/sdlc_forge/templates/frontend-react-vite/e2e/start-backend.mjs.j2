@@ -6,20 +6,20 @@ import { fileURLToPath } from "node:url";
 
 const port = process.argv[2] ?? "8001";
 const backend = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "backend");
-const python = join(backend, ".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
-if (!existsSync(python)) {
-  console.error(`backend virtualenv not found at ${python}; run backend_install first`);
+const runtime = {{ e2e_runtime }};
+if (!existsSync(runtime)) {
+  console.error(`backend runtime not found at ${runtime}; run backend_install first`);
   process.exit(1);
 }
 const dbFile = join(backend, "e2e.db");
 rmSync(dbFile, { force: true });
 const env = { ...process.env, ENVIRONMENT: "test", DATABASE_URL: "sqlite:///./e2e.db", SECRET_KEY: "e2e-only-secret-key-0123456789abcdef" };
 
-for (const args of [{{ e2e_migrate }}, ["-m", "app.seed", "--count", "3", "--force"]]) {
-  const r = spawnSync(python, args, { cwd: backend, env, stdio: "inherit" });
+for (const args of [{{ e2e_migrate }}, {{ e2e_seed }}]) {
+  const r = spawnSync(runtime, args, { cwd: backend, env, stdio: "inherit" });
   if (r.status !== 0) process.exit(r.status ?? 1);
 }
-const server = spawn(python, {{ e2e_serve }}, {
+const server = spawn(runtime, {{ e2e_serve }}, {
   cwd: backend,
   env,
   stdio: "inherit",

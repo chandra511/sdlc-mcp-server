@@ -25,53 +25,35 @@ from sdlc_forge.services import findings as fnd
 from sdlc_forge.services import frontend as fe
 from sdlc_forge.services import quality as q
 from sdlc_forge.services import testing as tst
+from sdlc_forge.services import toolparse
 
 # ---- SAST -----------------------------------------------------------------------------------------
 
 
 async def sast(s: Session, workspace: Workspace, runner: Runner, project: Project) -> dict[str, Any]:
     q.targets(project, "backend")
-    py = be._require_venv(workspace, project)
-    res = await runner.run(
-        [str(py), "-m", "bandit", "-r", "app", "-f", "json", "-q"],
-        cwd=be.backend_dir(workspace, project),
-        timeout=600,
-    )
-    try:
-        data = json.loads(res.stdout or "{}")
-    except ValueError:
-        if "No module named bandit" in res.stderr:
+    tool = be.pack(project).sast_tool()
+    res, parsed = await q._backend_tool(workspace, runner, project, tool)
+    if parsed is None:
+        if "No module named" in res.stderr or "Cannot find module" in res.stderr:
             raise SDLCError(
-                "bandit is not installed in the backend venv; run backend_install with upgrade=true "
+                f"{tool.tool} is not installed in the backend; run backend_install with upgrade=true "
                 "(it is a dev dependency of newly generated backends)"
-            ) from None
-        return {"ok": False, "error": "bandit output was not JSON", **be._brief(res)}
-    items = []
-    for r in data.get("results", []):
-        sev = r.get("issue_severity", "MEDIUM").lower()
-        if r.get("issue_confidence") == "LOW" and sev != "high":
-            sev = "low"
-        items.append(
-            {
-                "rule": f"bandit:{r.get('test_id')}",
-                "severity": sev,
-                "title": f"{r.get('issue_text')} ({r.get('test_name')})",
-                "file": q._rel(workspace, project, r.get("filename", ""), "backend"),
-                "line": r.get("line_number"),
-            }
-        )
+            )
+        return {"ok": False, "error": f"{tool.tool} output could not be read", **be._brief(res)}
+    items = parsed
     blocking = [i for i in items if fnd.at_least(fnd.norm_severity(i["severity"]), "high")]
     rec = fnd.record_scan(
         s,
         project,
         category="sast",
-        tool="bandit",
+        tool=tool.tool,
         target="backend",
         ok=not blocking,
         summary={
             "issues": len(items),
             "high_or_worse": len(blocking),
-            "files_scanned": len(data.get("metrics", {})) - 1,
+            "files_scanned": len({i.get("file") for i in items}),
         },
         findings=items,
     )
@@ -88,84 +70,31 @@ async def sast(s: Session, workspace: Workspace, runner: Runner, project: Projec
 # ---- dependencies -----------------------------------------------------------------------------------
 
 
-async def _pip_audit(
+async def _backend_audit(
     workspace: Workspace, runner: Runner, project: Project
-) -> tuple[bool, list[dict[str, Any]], Any]:
-    py = be._require_venv(workspace, project)
-    res = await runner.run(
-        [str(py), "-m", "pip_audit", "-f", "json", "--progress-spinner", "off", "--skip-editable"],
-        cwd=be.backend_dir(workspace, project),
-        timeout=900,
-    )
-    text = res.stdout.strip()
-    start = text.find("{")
-    try:
-        data = json.loads(text[start:]) if start >= 0 else {}
-    except ValueError:
-        data = {}
-    if not data:
+) -> tuple[bool, list[dict[str, Any]], Any, str]:
+    bp = be.pack(project)
+    tool = bp.audit_tool()
+    manifest = "backend/pyproject.toml" if bp.ecosystem == "pypi" else "backend/package.json"
+    res = await be.run_command(workspace, runner, project, tool.command, timeout=tool.timeout)
+    items = toolparse.parse(tool.format, res.stdout, lambda path: path, manifest)
+    if items is None:
         if "No module named pip_audit" in res.stderr:
             raise SDLCError(
                 "pip-audit is not installed in the backend venv; run backend_install with upgrade=true"
             )
-        return False, [], res
-    items = []
-    for dep in data.get("dependencies", []):
-        for v in dep.get("vulns", []):
-            ids = [v.get("id"), *(v.get("aliases") or [])]
-            cve = next((i for i in ids if i and i.startswith("CVE-")), v.get("id"))
-            items.append(
-                {
-                    "rule": f"pip-audit:{v.get('id')}",
-                    "severity": "high",
-                    "title": (v.get("description") or v.get("id") or "")[:500],
-                    "package": dep.get("name"),
-                    "version": dep.get("version"),
-                    "fixed_version": ", ".join(v.get("fix_versions") or []) or None,
-                    "advisory": cve,
-                    "file": "backend/pyproject.toml",
-                }
-            )
-    return True, items, res
+        return False, [], res, tool.tool
+    return True, items, res, tool.tool
 
 
 async def _npm_audit(
     workspace: Workspace, runner: Runner, project: Project
-) -> tuple[bool, list[dict[str, Any]], Any]:
+) -> tuple[bool, list[dict[str, Any]], Any, str]:
     if not (fe.frontend_dir(workspace, project) / "package-lock.json").is_file():
         raise SDLCError("frontend/package-lock.json is missing; run frontend_install first")
     res = await runner.run(["npm", "audit", "--json"], cwd=fe.frontend_dir(workspace, project), timeout=600)
-    try:
-        data = json.loads(res.stdout or "{}")
-    except ValueError:
-        return False, [], res
-    if "vulnerabilities" not in data:
-        return False, [], res
-    items = []
-    for name, v in data["vulnerabilities"].items():
-        advisories = [x for x in v.get("via", []) if isinstance(x, dict)]
-        if not advisories:  # only vulnerable through another package; reported on that package
-            continue
-        for a in advisories:
-            fix = v.get("fixAvailable")
-            fix_text = (
-                f"{fix.get('name')}@{fix.get('version')}"
-                if isinstance(fix, dict)
-                else ("available" if fix else None)
-            )
-            items.append(
-                {
-                    "rule": f"npm-audit:{a.get('source')}",
-                    "severity": a.get("severity", v.get("severity")),
-                    "title": a.get("title", name),
-                    "package": name,
-                    "version": v.get("range"),
-                    "fixed_version": fix_text,
-                    "advisory": a.get("url", "").rsplit("/", 1)[-1] or None,
-                    "file": "frontend/package.json",
-                }
-            )
-    return True, items, res
+    items = toolparse.npm_audit_json(res.stdout, lambda path: path, "frontend/package.json")
+    return (items is not None), items or [], res, "npm-audit"
 
 
 async def dependency_audit(
@@ -173,8 +102,8 @@ async def dependency_audit(
 ) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for t in q.targets(project, target):
-        ran, items, res = (
-            await _pip_audit(workspace, runner, project)
+        ran, items, res, tool_name = (
+            await _backend_audit(workspace, runner, project)
             if t == "backend"
             else await _npm_audit(workspace, runner, project)
         )
@@ -186,7 +115,7 @@ async def dependency_audit(
             s,
             project,
             category="dependencies",
-            tool="pip-audit" if t == "backend" else "npm-audit",
+            tool=tool_name,
             target=t,
             ok=not blocking,
             summary={"vulnerabilities": len(items), "blocking": len(blocking)},
@@ -404,59 +333,34 @@ async def sbom(s: Session, workspace: Workspace, runner: Runner, project: Projec
     for t in q.targets(project, "all"):
         comps: list[dict[str, Any]] = []
         if t == "backend":
-            py = be._require_venv(workspace, project)
-            res = await runner.run(
-                [
-                    str(py),
-                    "-m",
-                    "pip",
-                    "list",
-                    "--format",
-                    "json",
-                    "--exclude-editable",
-                    "--disable-pip-version-check",
-                ],
-                cwd=be.backend_dir(workspace, project),
-                timeout=120,
-            )
-            for pkg in json.loads(res.stdout or "[]"):
-                name, ver = pkg["name"], pkg["version"]
-                comps.append(
-                    {
-                        "type": "library",
-                        "name": name,
-                        "version": ver,
-                        "purl": f"pkg:pypi/{name.lower()}@{ver}",
-                        "bom-ref": f"pypi:{name}@{ver}",
-                    }
-                )
+            bp = be.pack(project)
+            be.require_runtime(workspace, project)
+            packages = await bp.installed_packages(runner, be.backend_dir(workspace, project))
+            if packages is None:
+                out[t] = {"ok": False, "error": "could not list the installed backend packages"}
+                continue
+            ecosystem = bp.ecosystem
         else:
             lock = fe.frontend_dir(workspace, project) / "package-lock.json"
             if not lock.is_file():
                 out[t] = {"ok": False, "error": "package-lock.json missing; run frontend_install"}
                 continue
-            data = json.loads(lock.read_text(encoding="utf-8"))
-            for path, pkg in sorted(data.get("packages", {}).items()):
-                if not path.startswith("node_modules/") or "version" not in pkg:
-                    continue
-                name = path.split("node_modules/")[-1]
-                ver = pkg["version"]
-                purl_name = name.replace("@", "%40", 1) if name.startswith("@") else name
-                comps.append(
-                    {
-                        "type": "library",
-                        "name": name,
-                        "version": ver,
-                        "purl": f"pkg:npm/{purl_name}@{ver}",
-                        "bom-ref": f"npm:{name}@{ver}",
-                        "scope": "excluded" if pkg.get("dev") else "required",
-                        **(
-                            {"licenses": [{"license": {"id": pkg["license"]}}]}
-                            if isinstance(pkg.get("license"), str)
-                            else {}
-                        ),
-                    }
-                )
+            packages = toolparse.npm_lock_packages(json.loads(lock.read_text(encoding="utf-8")))
+            ecosystem = "npm"
+        for pkg in packages:
+            name, ver = pkg["name"], pkg["version"]
+            comp: dict[str, Any] = {
+                "type": "library",
+                "name": name,
+                "version": ver,
+                "purl": toolparse.purl(ecosystem, name, ver),
+                "bom-ref": f"{ecosystem}:{name}@{ver}",
+            }
+            if ecosystem == "npm":
+                comp["scope"] = "excluded" if pkg.get("dev") else "required"
+                if pkg.get("license"):
+                    comp["licenses"] = [{"license": {"id": pkg["license"]}}]
+            comps.append(comp)
         doc = _cdx(f"{project.slug}-{t}", project.version, comps)
         res_w = workspace.write_text(
             workspace.project_path(project.slug, f"sbom/{t}.cdx.json"), json.dumps(doc, indent=2)
