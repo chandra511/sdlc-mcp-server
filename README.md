@@ -4,9 +4,10 @@ An MCP server that runs the software delivery lifecycle (requirements, design, b
 database, testing, security, CI/CD, environments, deployment, release and handover) as tools an AI
 client can call. See [PLAN.md](PLAN.md) for the full design and roadmap.
 
-**Status: Phases 0-8 done, Phase 9 (hardening) in progress** (222 tools across 21 toolsets): a project
+**Status: Phases 0-8 done, Phase 9 (hardening) in progress** (226 tools across 21 toolsets): a project
 can go from inception to the maintenance phase with every gate checked against recorded evidence. Still
-open from Phase 9: other deploy providers (ssh-vm, Kubernetes), tracker sync, and more stack packs. Backends
+open from Phase 9: tracker sync and more stack packs. Deploy providers: compose, ssh-vm, k8s, knative,
+aws-ecs, azure-aca and gcp-cloudrun (the cloud ones verified against stubbed CLIs). Backends
 come from stack packs: FastAPI (default) or Django + DRF ([docs/stack-packs.md](docs/stack-packs.md)).
 
 ## What Phase 0 provides (foundation)
@@ -325,8 +326,9 @@ backup to restore if the schema changed.
 - **Deploy strategies:** the compose and ssh-vm providers recreate containers, with a few seconds of
   downtime. The k8s provider (Phase 9) does rolling updates with no unavailable pods. Blue-green and canary
   aren't built.
-- **Other providers:** `ssh-vm` and `k8s` were added in Phase 9 (see Deploy providers). Cloud targets (AWS
-  ECS, Azure Container Apps, Google Cloud Run) aren't built.
+- **Other providers:** `ssh-vm`, `k8s`, `knative`, `aws-ecs`, `azure-aca` and `gcp-cloudrun` were added in
+  Phase 9 (see Deploy providers). The three cloud providers are implemented and verified against stubbed
+  CLIs only; they go live once you log the CLI in.
 
 ## What Phase 8 provides (operations, docs, handover, governance)
 
@@ -492,6 +494,10 @@ against a fake provider.
 | `compose` | Docker Compose on this machine | built here | (default) |
 | `ssh-vm` | the same compose files on a Docker host over SSH | `docker save` -> scp -> `docker load`, skipped when the host has the same layers | `env_ssh_configure` |
 | `k8s` | plain manifests applied with kubectl | shared on Docker Desktop (kind and kubeadm), otherwise from your registry (`image_push`, `REGISTRY`) | `env_k8s_configure` |
+| `knative` | Knative Serving + Kourier (the open-source engine behind Cloud Run) on a Kubernetes context | as `k8s` | `env_knative_configure` (`install=true` installs Knative) |
+| `aws-ecs` | Amazon ECS on Fargate via the `aws` CLI | pushed to ECR | `env_aws_ecs_configure` |
+| `azure-aca` | Azure Container Apps via the `az` CLI | pushed to ACR (`az acr login`) | `env_azure_aca_configure` |
+| `gcp-cloudrun` | Google Cloud Run via the `gcloud` CLI | pushed to Artifact Registry | `env_gcp_cloudrun_configure` |
 
 **ssh-vm:**
 - **Files on the host:** compose files and the rendered env file (mode 600) are copied to
@@ -522,6 +528,56 @@ against a fake provider.
 - **Secrets:** built from the vault and sent to kubectl on stdin. They never touch disk and never go in
   the ConfigMap (including `DATABASE_URL`, which embeds the password).
 - **Explicit context:** every call names the configured context, whatever kubectl's current context is.
+
+**knative:**
+- **Install:** `env_knative_configure install=true` (needs confirmation) applies the official release
+  manifests of Knative Serving 1.24.1 and net-kourier 1.24.2 and sets the ingress class, the domain
+  (`127.0.0.1.sslip.io` on local clusters: public wildcard DNS answering 127.0.0.1, Knative's own quick-start
+  choice), emptyDir support and, on local clusters only, no tag-to-digest resolution for Docker Hub names
+  (locally built `local/...` images are not in a registry). Idempotent.
+- **What a deploy creates:** the `k8s` provider's namespace, ConfigMap, Secret (stdin) and PostgreSQL
+  StatefulSet; the migration Job, which must finish first; then Knative Services `backend` and `frontend`
+  with named revisions (`backend-v1-2-0-<fingerprint>`) and 100% of the traffic pinned to them.
+  `min_scale=0` (default) lets idle services scale to zero.
+- **Rollback is a traffic switch:** when the target version's revisions still exist and are ready, only the
+  traffic moves; no pods are replaced and no migration runs.
+- **Frontend -> backend:** the generated nginx proxies to `http://backend:8000`; Knative routes by host
+  name, so a copy of the project's nginx.conf with the upstream `backend.<ns>.svc.cluster.local` is mounted
+  from a ConfigMap. Frontend calls follow the backend's traffic split and wake it from zero.
+- **Public URL:** `http://frontend.<ns>.<domain>[:<public_port>]`; on Docker Desktop a managed
+  `kubectl port-forward` of the Kourier gateway serves it on 127.0.0.1.
+- **Down:** Knative has no stopped state, so `env_down` (with confirmation) deletes the services and stops
+  the database, keeping its volume.
+
+**aws-ecs, azure-aca, gcp-cloudrun** (shared design in `services/cloud.py`):
+- **Credentials:** only the CLI's own login state (`aws sso login`, `az login`, `gcloud auth login`). Nothing
+  is stored; the runner passes through only the variables that point at the CLIs' config folders.
+- **Database:** a managed PostgreSQL you create (RDS, Azure Database for PostgreSQL flexible server, Cloud
+  SQL), named with `db_host`; user, database and password are the environment's usual vault values. Running
+  PostgreSQL inside a serverless platform would put data on ephemeral or network storage, so it is not
+  offered. `env_down` never deletes the database.
+- **Per deploy:** images pushed to the cloud registry; secrets into Secrets Manager (one JSON secret) /
+  Container Apps secrets / Secret Manager (one secret per key, sent on stdin, new version only on change);
+  the migration as a one-off Fargate task / Container Apps job / Cloud Run job that must succeed; then the
+  services. Spec files (task definitions, YAML) exist in `.sdlc/tmp` only for the CLI call that reads them.
+- **Frontend -> backend:** ECS Service Connect names the backend `backend:8000`, so nginx works unchanged;
+  Container Apps and Cloud Run mount a rewritten nginx.conf from a secret volume.
+- **Health:** ECS `services-stable` + deployment circuit breaker; revision provisioning/health on Container
+  Apps; revision readiness on Cloud Run; then `/healthz` on the public URL.
+- **Rollback:** ECS updates the services to the remembered task definitions of that version; Container
+  Apps re-activates the old revisions and moves the traffic; Cloud Run runs `update-traffic`. No migration.
+- **Backups:** a one-off task/job in the app's network (the database is usually private) runs a small
+  helper (`alpine`/`google-cloud-cli:alpine` + `postgresql16-client`) that streams `pg_dump` into the
+  `backup_bucket` (S3 / blob container / GCS) with the task's own identity; this machine downloads it with
+  the CLI and deletes the object. Restore is the reverse.
+- **Runner rules:** mutating subcommands need confirmation; `--debug`, `--endpoint-url`, `--no-verify-ssl`,
+  `--log-http`, `--impersonate-service-account` and similar are refused, as are commands that print tokens
+  or secrets or administer identities (`aws iam`, `az account get-access-token`, `gcloud auth
+  print-access-token`, `secrets versions access`, ...). The ECR login token goes from `aws` to `docker login`
+  on stdin and never reaches a log.
+- **Status:** implemented, verified against stubbed CLIs (`tests/integration/test_phase9_cloud_providers.py`:
+  full contract, rollback without migration, backup/restore, error paths, policy); live once you log the
+  CLI in. There are no cloud accounts here.
 
 Monitoring and backup sidecars and in-network DAST still need the `compose` provider; they refuse others
 with a clear message.

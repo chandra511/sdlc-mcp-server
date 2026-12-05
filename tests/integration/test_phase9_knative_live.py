@@ -1,7 +1,8 @@
 """Live Knative test (slow): Docker Desktop's Kubernetes with Knative Serving + Kourier.
 
-With ``SDLC_SLOW_TESTS=1``, a running Docker engine and the ``docker-desktop`` kubectl context, this builds the
-Bakery sample, installs Knative Serving and Kourier from their release manifests (idempotent; left installed),
+With ``SDLC_SLOW_TESTS=1``, a running Docker engine and the ``docker-desktop`` kubectl context, this builds
+the Bakery
+sample, installs Knative Serving and Kourier from their release manifests (idempotent; left installed),
 deploys version 0.1.0 as Knative Services, runs the smoke test through the Kourier gateway, deploys a broken
 0.1.1 and checks the automatic rollback is a traffic switch back to the 0.1.0 revisions, then backs the
 database up and restores it.
