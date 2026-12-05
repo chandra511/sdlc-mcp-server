@@ -70,23 +70,38 @@ def _as_seen_from_docker(url: str) -> str:
     return str(urllib.parse.urlunsplit((u.scheme, netloc, u.path, u.query, "")))
 
 
+def _default_url(env: Environment) -> str | None:
+    """A compose environment without a URL yet publishes on 127.0.0.1 (the URL is set when it is rendered)."""
+    if env.provider != "compose":
+        return None
+    from sdlc_forge.services import containers
+
+    port = ((env.config or {}).get("values") or {}).get("PUBLIC_PORT") or containers.ENV_PORTS.get(
+        env.name, 8090
+    )
+    return f"http://127.0.0.1:{port}"
+
+
 def uptime_targets(project: Project, stack_env: Environment) -> list[dict[str, Any]]:
     """Static target groups for the ``uptime`` job: each environment's URL and /healthz."""
     remote = stack_env.provider == "ssh-vm"
     groups = []
     for e in sorted(project.environments, key=lambda x: x.promotion_order):
-        if not e.url or e.name == "dev":
+        if e.name == "dev":
             continue
-        if remote and _local_url(e.url) and e.id != stack_env.id:
+        url = e.url or _default_url(e)
+        if not url:
+            continue
+        if remote and _local_url(url) and e.id != stack_env.id:
             continue  # this machine's 127.0.0.1 is not reachable from the remote host
         if e.provider == "k8s" and e.id == stack_env.id and stack_env.provider == "k8s":
             ns = ((e.config or {}).get("k8s") or {}).get("namespace")
             port = ((e.config or {}).get("k8s") or {}).get("public_port")
-            base = f"http://public.{ns}.svc:{port}" if ns and port else e.url
+            base = f"http://public.{ns}.svc:{port}" if ns and port else url
         elif remote:
-            base = e.url
+            base = url
         else:
-            base = _as_seen_from_docker(e.url)
+            base = _as_seen_from_docker(url)
         base = base.rstrip("/")
         groups.append({"targets": [base + "/", base + "/healthz"], "labels": {"env": e.name}})
     return groups

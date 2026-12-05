@@ -106,6 +106,9 @@ DEFAULT_RULES: dict[str, CommandRule] = {
     "helm": CommandRule(
         confirm=(("install",), ("upgrade",), ("uninstall",), ("rollback",)),
         value_flags=("-n", "--namespace", "--kube-context", "--kubeconfig"),
+        # a post-renderer and plugins run local programs
+        deny=(("plugin",),),
+        deny_flags=("--post-renderer", "--post-renderer-args"),
     ),
     # ssh-vm provider. Options that make ssh/scp run local programs are refused.
     "ssh": CommandRule(

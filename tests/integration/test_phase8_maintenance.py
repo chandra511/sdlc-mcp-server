@@ -110,18 +110,34 @@ async def test_observability_setup_generates_stack(app: App) -> None:
         )
         assert "generated" in out["grafana_admin_password"]
         root = _root(app, slug) / "deploy"
-        prom = yaml.safe_load((root / "observability/prometheus/prometheus.yml").read_text(encoding="utf-8"))
-        assert prom["scrape_configs"][0]["static_configs"][0]["targets"] == ["backend:8000"]
-        alerts = yaml.safe_load((root / "observability/prometheus/alerts.yml").read_text(encoding="utf-8"))
-        assert any(r["alert"] == "SLOFastBurn_checkout_fast" for r in alerts["groups"][0]["rules"])
+        prom = yaml.safe_load(
+            (root / "observability/prometheus/prod/prometheus.yml").read_text(encoding="utf-8")
+        )
+        # DNS discovery finds every backend container (both colors under blue-green)
+        assert prom["scrape_configs"][0]["dns_sd_configs"][0]["names"] == ["backend"]
+        uptime = next(j for j in prom["scrape_configs"] if j["job_name"] == "uptime")
+        assert uptime["relabel_configs"][-1]["replacement"] == "blackbox:9115"
+        targets = {g["labels"]["env"]: g["targets"] for g in uptime["static_configs"]}
+        assert targets["prod"][1].endswith("/healthz") and "host.docker.internal" in targets["prod"][0]
+        alerts = yaml.safe_load(
+            (root / "observability/prometheus/prod/alerts.yml").read_text(encoding="utf-8")
+        )
+        rules = alerts["groups"][0]["rules"]
+        assert any(r["alert"] == "SLOFastBurn_checkout_fast" for r in rules)
+        assert any(r["alert"] == "UptimeProbeFailed" for r in rules)
+        box = yaml.safe_load((root / "observability/blackbox/blackbox.yml").read_text(encoding="utf-8"))
+        assert box["modules"]["http_2xx"]["prober"] == "http"
         dash = json.loads(
             (root / "observability/grafana/dashboards/service-red.json").read_text(encoding="utf-8")
         )
-        assert len(dash["panels"]) == 4
-        compose = yaml.safe_load((root / "compose.observability.yaml").read_text(encoding="utf-8"))
+        assert len(dash["panels"]) == 6  # RED + uptime
+        compose = yaml.safe_load((root / "compose.observability.prod.yaml").read_text(encoding="utf-8"))
+        assert "blackbox" in compose["services"]
         assert compose["networks"]["app"]["external"] is True
         assert "APP_NETWORK" in compose["networks"]["app"]["name"]
-        assert all(p.startswith("127.0.0.1:") for svc in compose["services"].values() for p in svc["ports"])
+        assert all(
+            p.startswith("127.0.0.1:") for svc in compose["services"].values() for p in svc.get("ports", [])
+        )
         secrets = await call(c, "secret_list", project=slug, env="prod")
         assert "GRAFANA_ADMIN_PASSWORD" in [x["name"] for x in secrets]
         # the rendered env file names the app network for the sidecar stacks
