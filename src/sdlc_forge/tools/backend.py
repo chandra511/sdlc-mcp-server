@@ -117,8 +117,9 @@ def register(app: App) -> None:
 
     @ts.tool("backend", title="Start the backend dev server")
     def backend_run(project: str, port: int = 8000) -> dict[str, Any]:
-        """Start the dev server (uvicorn, or Django runserver) on 127.0.0.1:<port> in the background with
-        the dev settings from backend/.env, and wait for /healthz. Stop it with backend_stop."""
+        """Start the dev server (uvicorn, Django runserver or the Express server through tsx, by stack pack)
+        on 127.0.0.1:<port> in the background with the dev settings from backend/.env, and wait for
+        /healthz. Stop it with backend_stop."""
         with app.db.session() as s:
             p = get_project(s, project)
         return svc.run(app.workspace, app.procs, p, port=port)

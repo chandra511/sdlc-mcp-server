@@ -5,7 +5,7 @@ import { cpSync, existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const port = process.argv[2] ?? process.env.PORT ?? "3000";
+const port = process.argv[2] ?? process.env.PORT ?? "3100";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const next = join(root, "node_modules", "next", "dist", "bin", "next");
 const run = (args, env) => spawn(process.execPath, args, { cwd: root, env: { ...process.env, ...env }, stdio: "inherit" });

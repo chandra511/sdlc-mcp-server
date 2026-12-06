@@ -16,7 +16,8 @@ class NextJsPack(FrontendPack):
     scaffold_name = "nextjs"
     title = "Next.js 16 (App Router) + TypeScript (standalone Node server in production)"
     template_dirs = (COMMON_TEMPLATES, "frontend-nextjs")
-    dev_port = 3000
+    # not 3000: the local forge (Gitea, deploy/local) listens there
+    dev_port = 3100
     build_dir = ".next"
     container_uid = 1000  # the node user of the official image
     container_writable = ("/tmp", "/app/.next/cache")  # noqa: S108 - paths inside the container

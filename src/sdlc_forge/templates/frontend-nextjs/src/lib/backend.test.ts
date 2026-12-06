@@ -16,7 +16,7 @@ describe("backend forwarding", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     const res = await forward(
-      new Request("http://localhost:3000/api/v1/orders?limit=5", {
+      new Request("http://localhost:3100/api/v1/orders?limit=5", {
         method: "POST",
         headers: { authorization: "Bearer t", "content-type": "application/json", connection: "keep-alive" },
         body: JSON.stringify({ quantity: 2 }),
@@ -30,7 +30,7 @@ describe("backend forwarding", () => {
     expect(new TextDecoder().decode(init.body)).toBe('{"quantity":2}');
     expect(init.headers.get("authorization")).toBe("Bearer t");
     expect(init.headers.get("connection")).toBeNull();
-    expect(init.headers.get("x-forwarded-host")).toBe("localhost:3000");
+    expect(init.headers.get("x-forwarded-host")).toBe("localhost:3100");
   });
 
   it("answers 502 when the backend is down", async () => {

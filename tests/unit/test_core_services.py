@@ -217,3 +217,22 @@ def test_upgrade_keeps_existing_rows(tmp_path: Path) -> None:
         row = conn.execute(text("SELECT key, design_measures FROM requirements")).one()
     assert row[0] == "REQ-001" and row[1] == "[]"
     db.dispose()
+
+
+# ---- ports -------------------------------------------------------------------
+
+
+def test_test_backends_and_dev_servers_avoid_the_service_ports() -> None:
+    """A backend started for a smoke/acceptance run takes a free port, never SDLC Forge's own 8765; the
+    Next.js dev server stays off 3000, where the local Gitea listens."""
+    import socket
+
+    from sdlc_forge.config import Settings
+    from sdlc_forge.services import packs
+    from sdlc_forge.services.testing import free_port
+
+    port = free_port()
+    assert 1024 <= port <= 65535 and port != Settings.model_fields["http_port"].default
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", port))  # still free right after
+    assert packs.FRONTEND_PACKS["nextjs"].dev_port not in (3000, 8765)

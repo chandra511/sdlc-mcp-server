@@ -89,7 +89,7 @@ def register(app: App) -> None:
 
     @ts.tool("frontend", title="Start the frontend dev server")
     def frontend_run(project: str, port: int | None = None, backend_url: str | None = None) -> dict[str, Any]:
-        """Start the dev server (Vite, default port 5173, or next dev, default port 3000) on 127.0.0.1:<port>
+        """Start the dev server (Vite, default port 5173, or next dev, default port 3100) on 127.0.0.1:<port>
         in the background. /api is proxied to the backend (default http://127.0.0.1:8000; start it with
         backend_run)."""
         p = _project(project)

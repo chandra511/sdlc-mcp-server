@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -153,6 +154,14 @@ def _check_url(url: str) -> str:
     return url.rstrip("/")
 
 
+def free_port() -> int:
+    """A port nothing listens on right now (the OS picks it), for a backend started only for a test run. A
+    fixed port could be taken: 8765 is SDLC Forge's own HTTP port when it runs as a service."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
 def _ensure_backend(
     workspace: Workspace, procs: ProcessManager, project: Project, base_url: str | None
 ) -> tuple[str, bool]:
@@ -163,7 +172,7 @@ def _ensure_backend(
     running = next((p for p in procs.procs.values() if p.name == name and p.popen.poll() is None), None)
     if running and running.url:
         return running.url, False
-    info = be.run(workspace, procs, project, port=8765)
+    info = be.run(workspace, procs, project, port=free_port())
     if not info.get("healthy"):
         procs.stop(name)
         raise SDLCError(

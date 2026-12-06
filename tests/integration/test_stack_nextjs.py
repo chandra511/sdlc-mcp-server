@@ -1,10 +1,11 @@
-"""The Next.js frontend pack (presets fastapi-nextjs-postgres and django-nextjs-postgres).
+"""The Next.js frontend pack (presets fastapi-, django- and express-nextjs-postgres).
 
 The fast tests generate the Bakery design with the Next.js pack and check it statically: the same generated
 API client and entity metadata as the React pack, the App Router pages, security headers, custom pages, and
 that compose, Helm and CI take their frontend settings from the pack.
 ``test_nextjs_frontend_works_end_to_end`` installs from npm and PyPI, then lints, type-checks, unit-tests and
-builds the app and runs the Playwright test against the live FastAPI backend (``SDLC_SLOW_TESTS=1``).
+builds the app and runs the Playwright test against the live FastAPI and Express backends
+(``SDLC_SLOW_TESTS=1``).
 ``test_nextjs_deploys_with_compose`` also needs a running Docker engine.
 """
 
@@ -182,6 +183,19 @@ async def test_nextjs_with_django_backend(app: App) -> None:
         assert '["manage.py", "migrate", "--noinput"]' in starter
 
 
+async def test_nextjs_with_express_backend(app: App) -> None:
+    async with Client(app.server) as c:
+        presets = (await call(c, "stack_presets_list"))["presets"]
+        assert presets["express-nextjs-postgres"]["backend"]["framework"] == "express"
+        assert presets["express-nextjs-postgres"]["frontend"]["framework"] == "nextjs"
+        slug = await _scaffold(c, "express-nextjs-postgres")
+        await call(c, "frontend_scaffold", project=slug)
+        root = app.workspace.project_dir(slug)
+        starter = (root / "frontend/e2e/start-backend.mjs").read_text(encoding="utf-8")
+        assert "{{" not in starter and "src/db/cli.ts" in starter  # Knex migrations through the Node runtime
+        assert (root / "frontend/src/proxy.ts").is_file() and (root / "backend/src/app.ts").is_file()
+
+
 def _ok(step: dict[str, Any]) -> bool:
     return bool(step.get("ok"))
 
@@ -189,9 +203,10 @@ def _ok(step: dict[str, Any]) -> bool:
 @pytest.mark.skipif(
     not os.environ.get("SDLC_SLOW_TESTS"), reason="set SDLC_SLOW_TESTS=1 (installs from npm/PyPI)"
 )
-async def test_nextjs_frontend_works_end_to_end(app: App) -> None:
+@pytest.mark.parametrize("preset", [PRESET, "express-nextjs-postgres"])
+async def test_nextjs_frontend_works_end_to_end(app: App, preset: str) -> None:
     async with Client(app.server, read_timeout_seconds=3600) as c:
-        slug = await _scaffold(c)
+        slug = await _scaffold(c, preset)
         assert (await call(c, "backend_install", project=slug))["ok"]
         assert (await call(c, "db_migration_create", project=slug, message="initial schema"))["ok"]
         await call(c, "frontend_scaffold", project=slug)

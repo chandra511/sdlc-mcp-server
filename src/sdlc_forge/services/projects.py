@@ -135,6 +135,19 @@ STACK_PRESETS: dict[str, dict[str, Any]] = {
         "database": {"engine": "postgresql"},
         "status": "available (stack packs: django, nextjs)",
     },
+    "express-nextjs-postgres": {
+        "description": "Express 5 + TypeScript + Knex + PostgreSQL backend (Knex migrations), "
+        "Next.js (App Router) + TypeScript frontend",
+        "backend": {
+            "framework": "express",
+            "language": "typescript",
+            "orm": "knex",
+            "migrations": "knex",
+        },
+        "frontend": {"framework": "nextjs", "router": "app", "language": "typescript"},
+        "database": {"engine": "postgresql"},
+        "status": "available (stack packs: express, nextjs)",
+    },
 }
 DEFAULT_PRESET = "fastapi-react-postgres"
 
