@@ -65,9 +65,8 @@ http_host = "{HOST}"
 http_port = {PORT}
 http_token_file = "{_toml_path(TOKEN)}"
 log_level = "INFO"
-toolsets = ["core", "project", "requirements", "planning", "architecture", "backend", "frontend", "database",
-            "quality", "testing", "security", "vcs", "cicd", "containers", "environments", "deploy",
-            "release", "ops", "docs", "handover", "governance", "tracker"]
+# every toolset; a profile ("@plan", "@build", "@operate") loads fewer tools for clients that show them all
+toolsets = ["@all"]
 
 [providers]
 vcs_host = "gitea"

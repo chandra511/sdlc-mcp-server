@@ -28,6 +28,8 @@ database, testing, security, CI/CD, environments, deployment, release and handov
 
 How to work with it:
 - Start with `doctor` to check host prerequisites, and `toolsets_list` to see what is available.
+- If only some tools are loaded, `toolsets_enable` adds a toolset or a profile (`@plan`, `@build`,
+  `@operate`, `@all`; see `toolsets_profiles`) when the work moves to another stage.
 - Tools that change something accept `dry_run` where it makes sense; prefer it before large writes.
 - Some actions return {"status": "confirmation_required", "confirm_token": ...}. Show the summary to
   the user and only call again with the token if the user approves. Never approve on the user's behalf.

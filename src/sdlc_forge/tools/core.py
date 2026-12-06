@@ -192,9 +192,18 @@ def register(app: App) -> None:
 
     @ts.tool("core", title="List toolsets", read_only=True, idempotent=True)
     def toolsets_list() -> list[dict[str, Any]]:
-        """All toolsets with their status: enabled or not, and 'available' (has tools) or 'planned'
-        (part of the roadmap, no tools yet)."""
+        """All toolsets with their status: enabled or not, 'available' (has tools) or 'planned', and the
+        profiles (@plan, @build, @operate, @all) that include them. toolsets_profiles shows each profile's
+        size."""
         return app.toolsets.describe()
+
+    @ts.tool("core", title="List toolset profiles", read_only=True, idempotent=True)
+    def toolsets_profiles() -> dict[str, Any]:
+        """Named groups of toolsets for one stage of the work: @plan (requirements, planning, design),
+        @build (code, tests, review, pipeline), @operate (environments, deploys, releases, operations) and
+        @all. Pass a profile to toolsets_enable / toolsets_disable, or set it in the server's `toolsets`
+        setting, to load fewer tools."""
+        return {"profiles": app.toolsets.profiles(), "enabled": sorted(app.toolsets.enabled)}
 
     async def _notify(ctx: Context) -> None:
         with contextlib.suppress(Exception):
@@ -204,8 +213,8 @@ def register(app: App) -> None:
 
     @ts.tool("core", title="Enable toolsets", idempotent=True)
     async def toolsets_enable(names: list[str], ctx: Context) -> dict[str, Any]:
-        """Expose more tools by enabling toolsets (see toolsets_list). Clients are notified that the
-        tool list changed."""
+        """Expose more tools by enabling toolsets (see toolsets_list) or whole profiles such as "@operate"
+        (see toolsets_profiles). Clients are notified that the tool list changed."""
         changed = app.toolsets.enable(names)
         if changed:
             await _notify(ctx)
@@ -213,7 +222,8 @@ def register(app: App) -> None:
 
     @ts.tool("core", title="Disable toolsets", idempotent=True)
     async def toolsets_disable(names: list[str], ctx: Context) -> dict[str, Any]:
-        """Hide tools by disabling toolsets. The core toolset cannot be disabled."""
+        """Hide tools by disabling toolsets, or every toolset of a profile such as "@plan". The core
+        toolset cannot be disabled."""
         changed = app.toolsets.disable(names)
         if changed:
             await _notify(ctx)

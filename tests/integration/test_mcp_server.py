@@ -11,12 +11,15 @@ from typing import Any
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 
-from sdlc_forge.app import App
+from sdlc_forge.app import App, build_app
+from sdlc_forge.config import load_settings
+from sdlc_forge.core.toolsets import PROFILES
 
 CORE_TOOLS = {
     "server_info",
     "doctor",
     "toolsets_list",
+    "toolsets_profiles",
     "toolsets_enable",
     "toolsets_disable",
     "audit_query",
@@ -87,6 +90,31 @@ async def test_toolset_tools_appear_and_disappear(app: App) -> None:
         await c.call_tool("toolsets_enable", {"names": ["planning"]})
         res = await c.call_tool("planning_ping", {})
         assert not res.is_error
+
+
+async def test_toolset_profiles(tmp_path: Path) -> None:
+    """A profile loads one stage's toolsets; the others can be added (and removed) while connected."""
+    app = build_app(load_settings(workspace_root=tmp_path / "ws", toolsets=["@plan"]))
+    try:
+        assert app.toolsets.enabled == {"core", *PROFILES["plan"]}
+        async with Client(app.server) as c:
+            names = {t.name for t in (await c.list_tools()).tools}
+            assert "requirement_add" in names and "deploy" not in names and "backend_generate" not in names
+            info = _data(await c.call_tool("toolsets_profiles", {}))
+            assert info["profiles"]["@plan"]["tools"] == len(names)
+            assert info["profiles"]["@all"]["tools"] > info["profiles"]["@build"]["tools"] > len(names)
+            res = _data(await c.call_tool("toolsets_enable", {"names": ["@operate"]}))
+            assert "deploy" in res["enabled_now"] and "deploy" in {
+                t.name for t in (await c.list_tools()).tools
+            }
+            bad = await c.call_tool("toolsets_enable", {"names": ["@nope"]})
+            assert bad.is_error and "@operate" in bad.content[0].text
+            res = _data(await c.call_tool("toolsets_disable", {"names": ["@all"]}))
+            assert res["enabled"] == ["core"]  # core stays on
+            listing = _data(await c.call_tool("toolsets_list", {}))
+            assert {t["name"]: t["profiles"] for t in listing}["deploy"] == ["@operate", "@all"]
+    finally:
+        app.db.dispose()
 
 
 async def test_audit_records_calls_redacted(app: App) -> None:

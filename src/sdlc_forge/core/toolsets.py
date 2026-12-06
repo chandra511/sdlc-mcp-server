@@ -25,9 +25,9 @@ CATALOG: dict[str, str] = {
     "requirements": "Stakeholders, requirements, validation, traceability",
     "planning": "Epics, stories, tasks, sprints, risks, roadmap",
     "architecture": "ADRs, components, C4 diagrams, API and data-model design",
-    "backend": "Backend scaffolding and code generation (FastAPI or Django stack pack)",
-    "frontend": "React + Vite frontend scaffolding and code generation",
-    "database": "Models, migrations (Alembic or Django), seed, backup/restore",
+    "backend": "Backend scaffolding and code generation (FastAPI, Django or Express stack pack)",
+    "frontend": "Frontend scaffolding and code generation (React + Vite or Next.js frontend pack)",
+    "database": "Models, migrations (Alembic, Django or Knex), seed, backup/restore",
     "quality": "Lint, format, typecheck, complexity, pre-commit, code review",
     "testing": "Test plans, test runs, coverage, defects, UAT",
     "security": "Threat model, SAST, dependency audit, secret scan, SBOM, DAST",
@@ -41,8 +41,61 @@ CATALOG: dict[str, str] = {
     "docs": "Documentation generation and docs site",
     "handover": "Client handover package, license report, training material",
     "governance": "Audit export, policies, compliance checklists",
-    "tracker": "Sync stories and defects with an external issue tracker (GitHub Issues)",
+    "tracker": "Sync stories and defects with an external issue tracker (GitHub Issues or Gitea)",
 }
+
+#: Named groups of toolsets for one stage of the work, so a client loads fewer tools. Use ``@name`` wherever a
+#: toolset name is accepted (the ``toolsets`` setting, SDLC_TOOLSETS, toolsets_enable/disable). The core
+#: toolset is always on; toolsets_enable adds more at any time.
+PROFILES: dict[str, tuple[str, ...]] = {
+    # inception and design: what to build, the plan, the architecture and the API/data design
+    "plan": ("project", "requirements", "planning", "architecture", "docs", "governance", "tracker"),
+    # construction: generate, test, review and commit the code, and its pipeline
+    "build": (
+        "project",
+        "architecture",
+        "backend",
+        "frontend",
+        "database",
+        "quality",
+        "testing",
+        "security",
+        "vcs",
+        "cicd",
+        "tracker",
+    ),
+    # delivery and maintenance: images, environments, deploys, releases, operations and handover
+    "operate": (
+        "project",
+        "containers",
+        "environments",
+        "deploy",
+        "release",
+        "ops",
+        "security",
+        "vcs",
+        "cicd",
+        "docs",
+        "handover",
+        "governance",
+    ),
+    "all": tuple(n for n in CATALOG if n != "core"),  # core is always on
+}
+
+
+def expand(names: list[str]) -> list[str]:
+    """Toolset names with ``@profile`` entries replaced by their toolsets (order kept, no duplicates)."""
+    out: list[str] = []
+    for name in names:
+        if name.startswith("@"):
+            members = PROFILES.get(name[1:])
+            if members is None:
+                known = ", ".join("@" + p for p in PROFILES)
+                raise ToolsetError(f"unknown profile {name}; profiles: {known}")
+            out.extend(members)
+        else:
+            out.append(name)
+    return list(dict.fromkeys(out))
 
 
 @dataclass
@@ -113,6 +166,7 @@ class ToolsetManager:
         )
 
     def _validate(self, names: list[str]) -> list[str]:
+        names = expand(names)
         unknown = [n for n in names if n not in self.toolsets]
         if unknown:
             raise ToolsetError(f"unknown toolset(s): {', '.join(unknown)}; known: {', '.join(self.toolsets)}")
@@ -150,7 +204,19 @@ class ToolsetManager:
                 "description": ts.description,
                 "enabled": ts.name in self.enabled,
                 "status": "available" if ts.tools else "planned",
+                "profiles": ["@" + p for p, members in PROFILES.items() if ts.name in members],
                 "tools": [t.name for t in ts.tools],
             }
             for ts in self.toolsets.values()
         ]
+
+    def profiles(self) -> dict[str, dict[str, Any]]:
+        """Each profile's toolsets and how many tools it exposes (core included)."""
+        out = {}
+        for name, members in PROFILES.items():
+            sets = list(dict.fromkeys(("core", *members)))
+            out["@" + name] = {
+                "toolsets": sets,
+                "tools": sum(len(self.toolsets[n].tools) for n in sets if n in self.toolsets),
+            }
+        return out
