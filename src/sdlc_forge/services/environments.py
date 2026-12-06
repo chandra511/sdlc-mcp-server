@@ -288,6 +288,10 @@ def render(
         **{k: v for k, v in (cfg.get("values") or {}).items()},
         **{f"FEATURE_{k.upper()}": "true" if v else "false" for k, v in (cfg.get("flags") or {}).items()},
     }
+    if cfg.get("deploy_strategy") == "blue-green" and env.provider in ("compose", "ssh-vm"):
+        from sdlc_forge.services import bluegreen
+
+        values.update(bluegreen.render_values(env, values["IMAGE_TAG"]))
     for key, secret in secrets_.items():
         values[key] = vault.decrypt(secret.ciphertext)
     lines = [f"# Rendered by SDLC Forge for {env_name}. Contains secrets: never commit or share this file."]
@@ -308,16 +312,20 @@ def render(
 
 
 def _compose_args(workspace: Workspace, project: Project, env_name: str) -> list[str]:
+    from sdlc_forge.services import bluegreen
+
     base, override = compose_files(workspace, project, env_name)
+    env = next((e for e in project.environments if e.name == env_name), None)
+    files = (
+        [str(base.parent / bluegreen.FILE)] if bluegreen.enabled(env) else [str(base), "-f", str(override)]
+    )
     return [
         "docker",
         "compose",
         "-p",
         f"{project.slug}-{env_name}",
         "-f",
-        str(base),
-        "-f",
-        str(override),
+        *files,
         "--env-file",
         str(env_file(workspace, project, env_name)),
     ]

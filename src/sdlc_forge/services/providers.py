@@ -33,7 +33,7 @@ from sdlc_forge.core.runner import Runner
 from sdlc_forge.core.vault import Vault
 from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import Environment, Project
-from sdlc_forge.services import containers, sshremote
+from sdlc_forge.services import bluegreen, containers, sshremote
 from sdlc_forge.services import environments as envs
 from sdlc_forge.services.projects import ensure_ignored
 
@@ -82,6 +82,21 @@ class Provider:
     async def restore(self, src: Path) -> dict[str, Any]:
         raise NotImplementedError
 
+    # -- rollout strategies (optional) ------------------------------------------------------------------
+    #: the deploy strategies this provider carries out; others fall back to the first one
+    strategies: tuple[str, ...] = ("recreate",)
+
+    def effective_strategy(self, requested: str) -> str:
+        return requested if requested in self.strategies else self.strategies[0]
+
+    async def finalize(self, version: str) -> dict[str, Any]:
+        """After a healthy start and a passing smoke test: e.g. analyse and promote a canary."""
+        return {"ok": True, "skipped": True}
+
+    async def revert(self, version: str) -> dict[str, Any]:
+        """Automatic rollback to ``version`` (the last healthy one) after a failed deploy."""
+        return await self.up(version)
+
     # -- shared helpers -----------------------------------------------------------------------------------
     def _backup_path(self) -> tuple[str, Path]:
         """A new, unused file name: two dumps in the same second (e.g. restore's safety backup right after the
@@ -107,6 +122,7 @@ class ComposeProvider(Provider):
 
     name = "compose"
     features = frozenset({"sidecars", "dast"})
+    strategies = ("recreate", "blue-green")
 
     async def compose(self, *args: str, timeout: float = 900, confirmed: bool = False) -> Any:
         return await envs.compose(
@@ -136,9 +152,13 @@ class ComposeProvider(Provider):
         return {}  # built on this engine already
 
     async def _render(self, version: str | None) -> None:
+        if bluegreen.enabled(self.env):
+            bluegreen.generate(self.workspace, self.project)
         envs.render(self.s, self.vault, self.workspace, self.project, self.env.name, image_tag=version)
 
     async def up(self, version: str) -> dict[str, Any]:
+        if bluegreen.enabled(self.env):
+            return await bluegreen.up(self, version)
         await self._render(version)
         res = await self.compose("up", "-d", "--no-build", "--remove-orphans")
         if not res.ok:
@@ -305,31 +325,36 @@ class SshProvider(ComposeProvider):
         return cp
 
 
+def provider_class(name: str) -> type[Provider]:
+    """The class behind a provider name (imported on first use: the cloud providers are large)."""
+    if name == "compose":
+        return ComposeProvider
+    if name == "ssh-vm":
+        return SshProvider
+    if name == "k8s":
+        from sdlc_forge.services.k8s import K8sProvider
+
+        return K8sProvider
+    if name == "knative":
+        from sdlc_forge.services.knative import KnativeProvider
+
+        return KnativeProvider
+    if name == "aws-ecs":
+        from sdlc_forge.services.aws_ecs import EcsProvider
+
+        return EcsProvider
+    if name == "azure-aca":
+        from sdlc_forge.services.azure_aca import AcaProvider
+
+        return AcaProvider
+    if name == "gcp-cloudrun":
+        from sdlc_forge.services.gcp_cloudrun import CloudRunProvider
+
+        return CloudRunProvider
+    raise SDLCError(f"unknown provider {name!r}; providers: {', '.join(PROVIDERS)}")
+
+
 def get(
     s: Session, vault: Vault, workspace: Workspace, runner: Runner, project: Project, env: Environment
 ) -> Provider:
-    if env.provider == "compose":
-        return ComposeProvider(s, vault, workspace, runner, project, env)
-    if env.provider == "ssh-vm":
-        return SshProvider(s, vault, workspace, runner, project, env)
-    if env.provider == "k8s":
-        from sdlc_forge.services.k8s import K8sProvider
-
-        return K8sProvider(s, vault, workspace, runner, project, env)
-    if env.provider == "knative":
-        from sdlc_forge.services.knative import KnativeProvider
-
-        return KnativeProvider(s, vault, workspace, runner, project, env)
-    if env.provider == "aws-ecs":
-        from sdlc_forge.services.aws_ecs import EcsProvider
-
-        return EcsProvider(s, vault, workspace, runner, project, env)
-    if env.provider == "azure-aca":
-        from sdlc_forge.services.azure_aca import AcaProvider
-
-        return AcaProvider(s, vault, workspace, runner, project, env)
-    if env.provider == "gcp-cloudrun":
-        from sdlc_forge.services.gcp_cloudrun import CloudRunProvider
-
-        return CloudRunProvider(s, vault, workspace, runner, project, env)
-    raise SDLCError(f"unknown provider {env.provider!r}; providers: {', '.join(PROVIDERS)}")
+    return provider_class(env.provider)(s, vault, workspace, runner, project, env)

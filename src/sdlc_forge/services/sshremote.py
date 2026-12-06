@@ -143,15 +143,16 @@ async def get(
 
 
 def compose_words(project: Project, env: Environment, *args: str) -> list[str]:
+    from sdlc_forge.services import bluegreen
+
+    files = [bluegreen.FILE] if bluegreen.enabled(env) else ["compose.yaml", "-f", f"compose.{env.name}.yaml"]
     return [
         "docker",
         "compose",
         "-p",
         f"{project.slug}-{env.name}",
         "-f",
-        "compose.yaml",
-        "-f",
-        f"compose.{env.name}.yaml",
+        *files,
         "--env-file",
         f"{env.name}.env",
         *args,
@@ -167,12 +168,18 @@ async def sync(runner: Runner, workspace: Workspace, project: Project, env: Envi
         raise SDLCError(
             f"cannot reach {ssh_config(env)['host']} over SSH: {(mk.stderr or mk.stdout).strip()[-300:]}"
         )
+    from sdlc_forge.services import bluegreen
+
     copied = []
-    for local, name in (
+    files = [
         ("deploy/compose.yaml", "compose.yaml"),
         (f"deploy/compose.{env.name}.yaml", f"compose.{env.name}.yaml"),
         (f"deploy/env/{env.name}.env", f"{env.name}.env"),
-    ):
+    ]
+    if bluegreen.enabled(env):
+        files.append((f"deploy/{bluegreen.FILE}", bluegreen.FILE))
+        files.append((f"deploy/{bluegreen.EDGE_FILE}", bluegreen.EDGE_FILE))
+    for local, name in files:
         res = await put(runner, workspace, project, env, local, name)
         if not res.ok:
             raise SDLCError(

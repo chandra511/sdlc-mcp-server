@@ -383,7 +383,6 @@ async def test_compose_only_features_refuse_other_providers(app: App) -> None:
     async with Client(app.server) as c:
         slug = (await call(c, "project_create", name="Guard Demo", init_git=False))["slug"]
         await call(c, "env_create", project=slug, name="vm", provider="ssh-vm", url="http://vm.example.test")
-        assert "uses ssh-vm" in await fails(c, "observability_setup", project=slug, env="vm")
         assert "uses ssh-vm" in await fails(c, "backup_schedule", project=slug, env="vm")
         assert "uses ssh-vm" in await fails(c, "dast_scan", project=slug, env="vm")
         assert "env_ssh_configure" in await fails(c, "deploy", project=slug, env="vm")

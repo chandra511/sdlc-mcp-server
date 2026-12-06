@@ -429,6 +429,8 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
+        runAsUser: {{ .Values.COMP.uid }}
+        runAsGroup: {{ .Values.COMP.uid }}
         seccompProfile: {type: RuntimeDefault}
       containers:
         - name: COMP
@@ -454,6 +456,9 @@ BACKEND_ENV = """          env:
             - {name: ENVIRONMENT, value: {{ .Values.environment | quote }}}
             - {name: CORS_ORIGINS, value: {{ .Values.backend.corsOrigins | toJson | quote }}}
           envFrom:
+            {{- with .Values.existingConfigMap }}
+            - configMapRef: {name: {{ . }}}
+            {{- end }}
             - secretRef: {name: {{ .Values.existingSecret }}}
 """
 
@@ -477,17 +482,63 @@ metadata:
     "helm.sh/hook": pre-install,pre-upgrade
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
-  backoffLimit: 1
+  backoffLimit: 2
   template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: migrate
     spec:
       restartPolicy: Never
-      securityContext: {runAsNonRoot: true}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.backend.uid }}
+        runAsGroup: {{ .Values.backend.uid }}
+        seccompProfile: {type: RuntimeDefault}
       containers:
         - name: migrate
           image: "{{ .Values.backend.image.repository }}:{{ .Values.backend.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: IfNotPresent
           command: MIGRATE_COMMAND
-          envFrom: [{secretRef: {name: {{ .Values.existingSecret }}}}]
+          envFrom:
+            {{- with .Values.existingConfigMap }}
+            - configMapRef: {name: {{ . }}}
+            {{- end }}
+            - secretRef: {name: {{ .Values.existingSecret }}}
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumes: [{name: tmp, emptyDir: {}}]
+"""
+
+# The frontend's nginx proxies /api to the host "backend"; publicService is the single entry point that a
+# LoadBalancer or a port-forward targets when there is no ingress controller (e.g. a local cluster).
+HELM_EXTRA_SERVICES = """{{- if .Values.backendServiceAlias }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  labels: {{- include "app.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: backend
+  ports: [{name: http, port: 8000, targetPort: http}]
+{{- end }}
+{{- if .Values.publicService.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: public
+  labels: {{- include "app.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.publicService.type }}
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: {{ .Values.publicService.target }}
+  ports: [{name: http, port: {{ .Values.publicService.port }}, targetPort: http}]
+{{- end }}
 """
 
 HELM_INGRESS = """{{- if .Values.ingress.enabled }}
@@ -561,8 +612,18 @@ def helm_generate(workspace: Workspace, project: Project, *, host: str) -> dict[
     values: dict[str, Any] = {
         "environment": "prod",
         "existingSecret": f"{project.slug}-secrets",
+        # optional ConfigMap with non-secret settings (the k8s provider's app-config)
+        "existingConfigMap": "",
+        "backendServiceAlias": True,
+        "publicService": {
+            "enabled": False,
+            "type": "ClusterIP",
+            "port": 8080,
+            "target": "frontend" if "frontend" in found else "backend",
+        },
         "backend": {
             "image": {"repository": f"REGISTRY/{project.slug}-backend", "tag": ""},
+            "uid": 10001,
             "replicas": 2,
             "maxReplicas": 6,
             "corsOrigins": [f"https://{host}"],
@@ -583,6 +644,7 @@ def helm_generate(workspace: Workspace, project: Project, *, host: str) -> dict[
     if "frontend" in found:
         values["frontend"] = {
             "image": {"repository": f"REGISTRY/{project.slug}-frontend", "tag": ""},
+            "uid": 101,
             "replicas": 2,
             "resources": fp.container_resources,
         }
@@ -614,6 +676,7 @@ def helm_generate(workspace: Workspace, project: Project, *, host: str) -> dict[
             "MIGRATE_COMMAND", json.dumps(packs.backend_pack(project).container_migrate)
         ),
         f"{base}/templates/scaling.yaml": HELM_HPA_PDB,
+        f"{base}/templates/services-extra.yaml": HELM_EXTRA_SERVICES,
         f"{base}/templates/ingress.yaml": HELM_INGRESS.replace(
             "FRONT", "frontend" if "frontend" in found else "backend"
         ),
@@ -642,7 +705,8 @@ def helm_generate(workspace: Workspace, project: Project, *, host: str) -> dict[
         "chart": base,
         "files": written,
         "note": "Render and check it with `helm lint` / `helm template` (helm is not bundled). Set the image "
-        "repositories (REGISTRY) and create the Secret before installing.",
+        "repositories (REGISTRY) and create the Secret before installing, or let a k8s environment with "
+        "renderer=helm (env_k8s_configure) install it.",
     }
 
 

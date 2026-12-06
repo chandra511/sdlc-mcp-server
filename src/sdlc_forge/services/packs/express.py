@@ -129,6 +129,7 @@ class ExpressPack(NodeBackendPack):
     title: ClassVar[str] = "Express 5 + TypeScript + Knex"
     template_dir: ClassVar[str] = "backend-express"
     migrations_rel: ClassVar[str] = "migrations"
+    metrics_rel: ClassVar[str] = "src/core/metrics.ts"
     migration_glob: ClassVar[str] = "*.mjs"
     container_migrate: ClassVar[list[str]] = ["node", "dist/db/cli.js", "up"]
     ci_migrate: ClassVar[str] = f"DATABASE_URL=$TEST_DATABASE_URL npx tsx {CLI} up"

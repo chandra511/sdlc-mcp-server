@@ -91,6 +91,7 @@ def register(app: App) -> None:
         replicas: int = 1,
         storage: str = "1Gi",
         expose: Literal["port-forward", "loadbalancer"] | None = None,
+        renderer: Literal["kubectl", "helm"] = "kubectl",
         check: bool = True,
     ) -> dict[str, Any]:
         """Point a k8s environment at a kubeconfig context (e.g. docker-desktop). Deploys apply plain
@@ -98,7 +99,9 @@ def register(app: App) -> None:
         migration Job per version, backend and frontend Deployments and a LoadBalancer on public_port. Only
         that context is ever used, whatever kubectl's current context is. With check, connects and reports
         the server version. expose: loadbalancer (real clusters) or port-forward (default for docker-desktop:
-        a managed kubectl port-forward on 127.0.0.1:public_port while the server runs)."""
+        a managed kubectl port-forward on 127.0.0.1:public_port while the server runs). renderer=helm
+        deploys the application as the generated Helm chart (helm upgrade --install with Helm's rollback on
+        failure; the database stays a kubectl-applied StatefulSet); needs the helm CLI."""
         from sdlc_forge.services import k8s
 
         with app.db.session() as s:
@@ -107,7 +110,9 @@ def register(app: App) -> None:
             if e.provider != "k8s":
                 raise SDLCError(f"{env} uses the {e.provider} provider; create it with provider='k8s'")
             port = public_port or 8090 + max(0, e.promotion_order)
-            cfg = k8s.validate(context, namespace or f"{p.slug}-{env}", port, replicas, storage, expose)
+            cfg = k8s.validate(
+                context, namespace or f"{p.slug}-{env}", port, replicas, storage, expose, renderer
+            )
             e.config = {**(e.config or {}), "k8s": cfg}
             if not e.url or e.url.startswith("http://127.0.0.1"):
                 e.url = f"http://127.0.0.1:{port}" if context == "docker-desktop" else e.url

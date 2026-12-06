@@ -114,6 +114,8 @@ def validate(
 
 
 class EcsProvider(cloud.CloudProvider):
+    # ECS rolling update: new tasks start before old ones stop (100%/200%), with the circuit breaker
+    strategies = ("rolling",)
     name = "aws-ecs"
     cli = "aws"
     key = "aws-ecs"

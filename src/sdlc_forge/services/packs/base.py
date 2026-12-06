@@ -126,6 +126,10 @@ class BackendPack(ABC):
     governance: ClassVar[dict[str, GovernanceMarker]]
     #: file name pattern of migration scripts in migrations_rel
     migration_glob: ClassVar[str] = "*.py"
+    #: the module behind GET /metrics, relative to backend/ (observability_setup checks it was generated); it
+    #: must export http_requests_total, http_request_duration_seconds (buckets: services.ops.BUCKETS) and
+    #: http_requests_in_progress with the labels the alert rules and the dashboard use
+    metrics_rel: ClassVar[str] = "app/core/metrics.py"
     #: (glob under backend/, regex with groups router, method, path) for the static route scan of api_drift;
     #: route registrations must look like ``router.get("/path"`` so drift is found without importing the app
     route_scan: ClassVar[tuple[str, str]]

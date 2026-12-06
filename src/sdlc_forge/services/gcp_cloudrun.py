@@ -93,6 +93,8 @@ def validate(
 
 
 class CloudRunProvider(cloud.CloudProvider):
+    # a new named revision beside the old one; traffic is pinned to it once it is ready
+    strategies = ("blue-green",)
     name = "gcp-cloudrun"
     cli = "gcloud"
     key = "gcp-cloudrun"

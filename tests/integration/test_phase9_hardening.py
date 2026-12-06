@@ -266,11 +266,13 @@ async def test_alert_receivers_secrets_and_test_alert(app: App) -> None:
         (root / "backend/app/core/metrics.py").write_text("# stub\n", encoding="utf-8")
         out = await call(c, "observability_setup", project=slug, env="prod")
         assert out["alertmanager_url"] == "http://127.0.0.1:9192"
-        compose = yaml.safe_load((root / "deploy/compose.observability.yaml").read_text(encoding="utf-8"))
+        compose = yaml.safe_load(
+            (root / "deploy/compose.observability.prod.yaml").read_text(encoding="utf-8")
+        )
         assert "alertmanager" in compose["services"]
         assert "${ENVIRONMENT:?}" in compose["services"]["alertmanager"]["volumes"][0]
         prom = yaml.safe_load(
-            (root / "deploy/observability/prometheus/prometheus.yml").read_text(encoding="utf-8")
+            (root / "deploy/observability/prometheus/prod/prometheus.yml").read_text(encoding="utf-8")
         )
         assert prom["alerting"]["alertmanagers"][0]["static_configs"][0]["targets"] == ["alertmanager:9093"]
 

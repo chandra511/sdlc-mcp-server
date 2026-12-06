@@ -263,7 +263,8 @@ the result.
 - **Image builds** need Docker Desktop running (it wasn't). The `image_build` test runs automatically once
   it is.
 - **actionlint** wasn't installed, so the built-in validator checked the workflow.
-- **Helm templates** aren't rendered because helm isn't installed.
+- **Helm templates:** `helm lint` and `helm template` run in `test_deploy_strategies.py` when helm is on
+  PATH (it is skipped otherwise).
 - **PostgreSQL:** the CI's backend tests against PostgreSQL first run in CI.
 - **GitHub CLI:** `pr_create` and `pr_status` need `gh`.
 
@@ -324,9 +325,8 @@ backup to restore if the schema changed.
   Docker required).
 
 **Not yet:**
-- **Deploy strategies:** the compose and ssh-vm providers recreate containers, with a few seconds of
-  downtime. The k8s provider (Phase 9) does rolling updates with no unavailable pods. Blue-green and canary
-  aren't built.
+- **Deploy strategies:** blue-green (compose, ssh-vm, k8s), canary (k8s) and Helm deploys were added in
+  Phase 9 (see Deploy strategies). Canary on compose/ssh-vm isn't built: they fall back to recreate.
 - **Other providers:** `ssh-vm`, `k8s`, `knative`, `aws-ecs`, `azure-aca` and `gcp-cloudrun` were added in
   Phase 9 (see Deploy providers). The three cloud providers are implemented and verified against stubbed
   CLIs only; they go live once you log the CLI in.
@@ -414,9 +414,9 @@ a root cause and actions. `postmortem_generate` writes a blameless postmortem.
 
 **Not yet:**
 - **Alert delivery:** added in Phase 9 (Alertmanager and receivers).
-- **Off-site backups:** backups stay on the host. Copying them off-site (S3 and similar) is up to you.
-- **Uptime probes:** the monitoring stack runs only next to local compose environments; `ssh-vm` and `k8s`
-  environments get no monitoring from SDLC Forge yet, and there are no blackbox uptime probes.
+- **Off-site backups, uptime probes and monitoring of ssh-vm/k8s environments:** added in Phase 9 (see
+  Deploy strategies). Scheduled backups of ssh-vm and k8s environments (a sidecar or CronJob there) aren't
+  built; `db_backup_env` and pre-deploy backups of those environments are copied off-site.
 
 ## What Phase 9 provides so far (hardening)
 
@@ -580,8 +580,16 @@ against a fake provider.
   full contract, rollback without migration, backup/restore, error paths, policy); live once you log the
   CLI in. There are no cloud accounts here.
 
-Monitoring and backup sidecars and in-network DAST still need the `compose` provider; they refuse others
-with a clear message.
+Scheduled-backup sidecars and in-network DAST still need the `compose` provider; they refuse others with
+a clear message. Monitoring runs next to compose, ssh-vm, k8s and knative environments (see Deploy strategies
+below); on aws-ecs, azure-aca and gcp-cloudrun `observability_setup` refuses and points to the platform's own
+monitoring (CloudWatch, Azure Monitor, Cloud Monitoring).
+
+Deploy strategies per provider (`cd_strategy_set` reports whether a strategy is carried out, and the
+deployment record shows the one used): compose and ssh-vm recreate or blue-green; k8s rolling, blue-green or
+canary (rolling with `renderer=helm`); knative, azure-aca and gcp-cloudrun always blue-green (a new revision
+beside the old one, traffic moved once it is ready, rollback moves it back); aws-ecs rolling (new tasks
+before old ones stop, with the circuit breaker).
 
 **Verified:** an `ssh-vm` environment of the Bakery sample was deployed to a throw-away docker-in-docker
 host over SSH.
@@ -602,6 +610,110 @@ host over SSH.
     output redactor masks)
   - backup file names are unique within a second, and restore refuses if its safety backup would touch the
     dump being restored
+
+### Deploy strategies, Helm, off-site backups and monitoring of remote environments
+
+`cd_strategy_set` picks the strategy per environment; `deploy`, `promote` and `rollback` carry it out with
+the same gates, build-once images, pre-deploy backups, smoke tests and automatic rollback. A provider that
+doesn't support the chosen strategy falls back to its default and says so in the deployment's steps.
+
+| Strategy | compose / ssh-vm | k8s |
+|---|---|---|
+| `recreate` (default) | stop, then start (seconds of downtime) | rolling update |
+| `rolling` | recreate | rolling update with no unavailable pods |
+| `blue-green` | two colors behind a generated nginx edge proxy | two Deployments, Service selector switch |
+| `canary` | recreate | canary Deployment, weighted by replicas, promoted after metrics analysis |
+
+**Blue-green on compose and ssh-vm** (`deploy/compose.bluegreen.yaml`, generated on each deploy):
+- **Layout:** one compose project holds the database, an edge proxy (`nginx-unprivileged`) that owns the
+  public port, and the app twice, `blue` and `green`. Each color has its own network on which its backend is
+  called `backend`, so the frontend's `/api` proxy always reaches its own color.
+- **A deploy:** runs the migrations once, starts the new version in the idle color, waits until it is
+  healthy and answers `/healthz` and `/readyz` from inside the edge's network, then switches the edge (a
+  file in its tmpfs and `nginx -s reload`, no dropped connections). Responses carry `X-Deploy-Color`.
+- **Rollback:** the old color keeps running, so the automatic rollback after a failed smoke test, and
+  `rollback` to the version it runs, are a switch. A color that never became healthy is removed; it never
+  took traffic.
+- **Migrations:** both versions share one database while the old color stays ready, so migrations must be
+  backward compatible (expand now, contract in a later release). `cd_strategy_set` says so.
+- **State:** the live color and each color's version are in the environment config and rendered into the env
+  file (`LIVE_COLOR`, `BLUE_TAG`, `GREEN_TAG`), so `env_up` and restarts come back on the same color.
+
+**Blue-green and canary on k8s** (renderer `kubectl`):
+- **Blue-green:** Deployments `backend-blue`/`backend-green` (and the frontends). The idle color is rolled
+  out and probed through the API server's pod proxy; then the `backend` and `public` Services switch their
+  selector in one `kubectl apply`, and the port-forward is restarted.
+- **Canary:** the first deploy creates `*-stable` Deployments. Later deploys add `*-canary` Deployments with
+  the new version; the Services select both, so the canary's traffic share is its share of the replicas
+  (`canary_weight`, default 20%: one canary pod per four stable pods, at least one). After the smoke test the
+  deploy sends probe traffic to the canary pods, reads their own `/metrics` through the pod proxy and checks
+  the 5xx ratio (`canary_max_error_ratio`, default 5%) and restarts. It then promotes (the stable track rolls
+  to the new version, the canary goes away) or fails, and the automatic rollback deletes the canary; the
+  stable track was never touched. ingress-nginx canary annotations aren't used, because a local cluster
+  usually has no ingress controller; replica weighting works everywhere.
+- **Port-forward caveat:** a `kubectl port-forward` sticks to one pod, so on `docker-desktop` with
+  `expose=port-forward` users never see the canary through the forward. The analysis talks to the canary
+  pods directly, so it still works. With `expose=loadbalancer` the Service balances across both tracks.
+
+**Helm** (`env_k8s_configure renderer=helm`):
+- **Install:** the database (StatefulSet, ConfigMap, Secret from the vault) is still applied with kubectl;
+  the application is the generated chart (`k8s_manifests_generate`, created on first use), installed with
+  `helm upgrade --install --wait` and Helm's own rollback on failure (`--atomic`; `--rollback-on-failure`
+  on Helm 4). Values go to `deploy/helm/values-<env>.yaml` (no secrets). Objects of the kubectl layout are
+  removed first, because Helm refuses to adopt them.
+- **Rollback:** the automatic rollback after a failed smoke test and `rollback` use `helm rollback` to the
+  newest revision that ran that version (nothing to do when Helm already rolled the failed upgrade back).
+- **Chart changes:** explicit `runAsUser` (the images' users are not numeric), an optional
+  `existingConfigMap`, a migration hook with a writable `/tmp`, a `backend` Service alias for the
+  frontend's `/api` proxy, and an optional `public` Service for clusters without an ingress controller.
+- **Runner:** `helm install|upgrade|uninstall|rollback` need confirmation; `helm plugin` and
+  `--post-renderer` (both run local programs) are refused.
+- **Strategies:** Helm upgrades are rolling updates; blue-green and canary use the kubectl renderer.
+- **helm itself** isn't bundled: install it from https://github.com/helm/helm/releases (or
+  `winget install Helm.Helm`). The chart test (`helm lint`, `helm template`) and the Helm part of the live
+  k8s test skip without it.
+
+**Off-site backups** (`offsite_configure`, `offsite_list`, `offsite_push`, `dr_drill source="offsite"`):
+- **Target:** any S3-compatible service: AWS S3, Backblaze B2, Cloudflare R2, Wasabi, Garage, SeaweedFS, or
+  another MinIO. Without `endpoint`, a managed MinIO server runs in one container on this machine
+  (`sdlc-forge-minio`, data in a named volume, API on 127.0.0.1:19000, console on :19001, generated root
+  credentials kept encrypted next to the vault key). MinIO Inc. stopped publishing community images in 2025,
+  so the default image is the community-maintained build of the same AGPL code (`pgsty/minio`);
+  `server_image` takes any MinIO-compatible image.
+- **Client:** rclone (MIT) in a throw-away container, so there's nothing to install. Credentials are the
+  environment secrets `OFFSITE_ACCESS_KEY` / `OFFSITE_SECRET_KEY` and reach rclone as environment variables,
+  never on a command line or on disk. They're kept out of the Kubernetes ConfigMap and Secret.
+- **What is copied:** every `db_backup_env` and pre-deploy backup right after it's taken (a deploy step
+  `offsite`). Scheduled backups (`backup_schedule`) get an rclone companion that copies new dumps every five
+  minutes. Layout: `s3://<bucket>/<prefix>/<env>/<env>-<utc>.dump`.
+- **Retention:** off-site copies older than `keep_days` are deleted after each copy. This works on services
+  without lifecycle rules.
+- **DR:** `dr_drill source="offsite"` downloads the newest (or the named) dump from the bucket and restores
+  it into a scratch database. RPO comes from the UTC stamp in the file name.
+
+**Uptime probes:** the observability stack now includes the Prometheus blackbox exporter.
+- **What is probed:** every environment's public URL and its `/healthz` (job `uptime`, label `env`). URLs on
+  this machine's 127.0.0.1 are probed as `host.docker.internal`.
+- **Alerting:** `UptimeProbeFailed` fires after a minute of failed probes, and the Grafana dashboard has
+  uptime and probe-duration panels.
+- **Per-environment config:** the Prometheus config is now per environment
+  (`deploy/observability/prometheus/<env>/`, compose file `deploy/compose.observability.<env>.yaml`).
+  Backends are found with DNS service discovery, so both blue-green colors are scraped.
+
+**Monitoring next to remote environments:** the stack always runs beside the application, so metrics stay
+in the environment's network and no metrics endpoint is exposed.
+- **ssh-vm:** the compose stack runs on the remote Docker host, joined to the app network there.
+  Prometheus, Grafana and Alertmanager listen on the host's 127.0.0.1 only. This server reaches them through
+  a managed `ssh -N -L` tunnel on the same local ports a local stack would use, so `metrics_snapshot`,
+  `slo_report` and the alert tools work unchanged. No port is opened on the host. Other environments' local
+  URLs are not probed from there.
+- **k8s:** the stack runs as Deployments in the environment's namespace, built from the same generated
+  files (ConfigMaps; receiver secrets and the Grafana password as Secrets, applied on stdin). Prometheus
+  discovers the backend pods through the Kubernetes API with its own read-only ServiceAccount (pods in that
+  namespace) and scrapes every replica's `:8000/metrics`, labelled by track. It also probes the in-cluster
+  `public` Service. Local access is through managed `kubectl port-forward`s. Running Prometheus outside the
+  cluster was rejected: it would need a long-lived ServiceAccount token on this machine.
+- **Backup sidecars and DAST:** these still need the `compose` provider.
 
 ### Tracker sync (GitHub Issues)
 

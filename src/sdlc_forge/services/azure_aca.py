@@ -116,6 +116,8 @@ def secret_name(key: str) -> str:
 
 
 class AcaProvider(cloud.CloudProvider):
+    # a new revision beside the old one (multiple revision mode); traffic moves once it is healthy
+    strategies = ("blue-green",)
     name = "azure-aca"
     cli = "az"
     key = "azure-aca"

@@ -172,6 +172,10 @@ class KnativeProvider(k8s.K8sProvider):
 
     name = "knative"
     features: frozenset[str] = frozenset()
+    # Every deploy starts a new named revision beside the old one and moves 100% of the traffic once it is
+    # ready; rollback moves the traffic back. That is blue-green, whatever was requested: the k8s
+    # provider's rolling/canary Deployments do not apply to Knative Services.
+    strategies = ("blue-green",)
 
     @property
     def cfg(self) -> dict[str, Any]:

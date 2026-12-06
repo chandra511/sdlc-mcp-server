@@ -339,8 +339,19 @@ def register(app: App) -> None:
 
     @ts.tool("cicd", title="Set the deployment strategy", idempotent=True)
     def cd_strategy_set(
-        project: str, env: str, strategy: Literal["recreate", "rolling", "blue-green", "canary"]
+        project: str,
+        env: str,
+        strategy: Literal["recreate", "rolling", "blue-green", "canary"],
+        canary_weight: int = 20,
+        canary_max_error_ratio: float = 0.05,
     ) -> dict[str, Any]:
         """Choose how an environment is updated: recreate, rolling, blue-green or canary."""
         with app.db.session() as s:
-            return cicd.strategy_set(s, get_project(s, project), env, strategy)
+            return cicd.strategy_set(
+                s,
+                get_project(s, project),
+                env,
+                strategy,
+                canary_weight=canary_weight,
+                canary_max_error_ratio=canary_max_error_ratio,
+            )
