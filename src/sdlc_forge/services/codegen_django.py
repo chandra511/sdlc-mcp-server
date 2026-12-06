@@ -19,6 +19,7 @@ DJANGO_TESTS = cg.TestFlavor(
     imports=["from tests.client import JsonClient"],
     client_type="JsonClient",
     db_type="None",
+    refresh="{obj}.refresh_from_db()",
 )
 
 
@@ -430,6 +431,7 @@ def build_views(routes: cg.EntityRoutes) -> str:
     lines: list[str] = []
     serializers: set[str] = set()
     uses_uuid = False
+    uses_user = False
     for kind, ep in routes.all():
         fn = cg.ident(ep.operation_id)
         params = cg._PARAM_RE.findall(ep.path)
@@ -438,13 +440,17 @@ def build_views(routes: cg.EntityRoutes) -> str:
         sig = ["request: Request"] + [f"{p}: {_py_param(k)}" for p, k in kinds.items()]
         uses_uuid |= "uuid" in kinds.values()
         pid = params[-1] if params else "obj_id"
+        # Signed-in calls hand the user to the service, which applies the record-ownership rule.
+        signed = bool(ep.auth_required or ep.roles)
+        uses_user |= signed
+        svc = f"{n}Service(current_user(request))" if signed else f"{n}Service()"
         if kind == "list":
             serializers.add("List")
             lines += [
                 _decorator(ep, f"response={n}ListSerializer, query=PAGE_PARAMETERS, ", kinds),
                 f"def {fn}({', '.join(sig)}) -> Any:",
                 "    page = page_params(request)",
-                f"    items, total = {n}Service().list(limit=page.limit, offset=page.offset, sort=page.sort)",
+                f"    items, total = {svc}.list(limit=page.limit, offset=page.offset, sort=page.sort)",
                 '    return {"items": items, "total": total, "limit": page.limit, "offset": page.offset}',
             ]
         elif kind == "create":
@@ -454,30 +460,34 @@ def build_views(routes: cg.EntityRoutes) -> str:
                     ep, f"request={n}CreateSerializer, response={n}ReadSerializer, status_code=201, ", kinds
                 ),
                 f"def {fn}({', '.join([*sig, 'body: dict[str, Any]'])}) -> Any:",
-                f"    return {n}Service().create(body)",
+                f"    return {svc}.create(body)",
             ]
         elif kind == "get":
             serializers.add("Read")
             lines += [
                 _decorator(ep, f"response={n}ReadSerializer, ", kinds),
                 f"def {fn}({', '.join(sig)}) -> Any:",
-                f"    return {n}Service().get_or_404({pid})",
+                f"    return {svc}.get_or_404({pid})",
             ]
         elif kind == "update":
             serializers |= {"Update", "Read"}
             lines += [
                 _decorator(ep, f"request={n}UpdateSerializer, response={n}ReadSerializer, ", kinds),
                 f"def {fn}({', '.join([*sig, 'body: dict[str, Any]'])}) -> Any:",
-                f"    return {n}Service().update({pid}, body)",
+                f"    return {svc}.update({pid}, body)",
             ]
         elif kind == "delete":
             lines += [
                 _decorator(ep, "status_code=204, ", kinds),
                 f"def {fn}({', '.join(sig)}) -> None:",
-                f"    {n}Service().delete({pid})",
+                f"    {svc}.delete({pid})",
             ]
         lines += ["", ""]
-    routing = ["Router"] + (["PAGE_PARAMETERS", "page_params"] if routes.list else [])
+    routing = (
+        ["Router"]
+        + (["PAGE_PARAMETERS", "page_params"] if routes.list else [])
+        + (["current_user"] if uses_user else [])
+    )
     head = [HEADER, "from __future__ import annotations", ""]
     if uses_uuid:
         head.append("import uuid")
@@ -668,9 +678,12 @@ def build_factories(entities: list[DataEntity], by_name: dict[str, DataEntity]) 
 
 
 def build_entity_tests(
-    routes: cg.EntityRoutes, by_name: dict[str, DataEntity], user_roles_default: str | None
+    routes: cg.EntityRoutes,
+    by_name: dict[str, DataEntity],
+    user_roles_default: str | None,
+    ownership: tuple[str, list[str]] | None = None,
 ) -> str:
-    return cg.build_entity_tests(routes, by_name, user_roles_default, flavor=DJANGO_TESTS)
+    return cg.build_entity_tests(routes, by_name, user_roles_default, ownership, flavor=DJANGO_TESTS)
 
 
 def build_seed(entities: list[DataEntity], by_name: dict[str, DataEntity]) -> str:

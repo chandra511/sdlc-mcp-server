@@ -26,6 +26,7 @@ STRATEGIES = ("recreate", "rolling", "blue-green", "canary")
 
 
 def _gh_backend(project: Project) -> dict[str, Any]:
+    bp = packs.backend_pack(project)
     return {
         "name": "Backend: lint, types, tests",
         "runs-on": "ubuntu-latest",
@@ -41,19 +42,19 @@ def _gh_backend(project: Project) -> dict[str, Any]:
         "env": {"TEST_DATABASE_URL": "postgresql+psycopg://ci:ci@localhost:5432/ci", "ENVIRONMENT": "test"},
         "steps": [
             {"uses": "actions/checkout@v4"},
-            {"uses": "actions/setup-python@v5", "with": {"python-version": PY, "cache": "pip"}},
-            {"run": "python -m pip install --upgrade pip setuptools && pip install -e '.[dev]'"},
-            {"name": "Lint", "run": "ruff check ."},
-            {"name": "Type-check", "run": "mypy app"},
-            {"name": "Migrations apply cleanly", "run": packs.backend_pack(project).ci_migrate},
-            {
-                "name": "Tests with coverage",
-                "run": "pytest --junitxml=junit.xml --cov=app --cov-report=xml --cov-fail-under=80",
-            },
+            *bp.ci.gh_setup,
+            {"run": bp.ci.install},
+            {"name": "Lint", "run": " && ".join(bp.ci.lint)},
+            {"name": "Type-check", "run": " && ".join(bp.ci.typecheck)},
+            {"name": "Migrations apply cleanly", "run": bp.ci_migrate},
+            {"name": "Tests with coverage", "run": bp.ci.test},
             {
                 "uses": "actions/upload-artifact@v4",
                 "if": "always()",
-                "with": {"name": "backend-test-results", "path": "backend/junit.xml\nbackend/coverage.xml"},
+                "with": {
+                    "name": "backend-test-results",
+                    "path": "\n".join(f"backend/{a}" for a in bp.ci.artifacts),
+                },
             },
         ],
     }
@@ -83,14 +84,15 @@ def _gh_frontend() -> dict[str, Any]:
     }
 
 
-def _gh_e2e() -> dict[str, Any]:
+def _gh_e2e(project: Project) -> dict[str, Any]:
+    bp = packs.backend_pack(project)
     return {
         "name": "End-to-end (Playwright)",
         "runs-on": "ubuntu-latest",
         "needs": ["backend", "frontend"],
         "steps": [
             {"uses": "actions/checkout@v4"},
-            {"uses": "actions/setup-python@v5", "with": {"python-version": PY, "cache": "pip"}},
+            *[step for step in bp.ci.gh_setup if "setup-node" not in str(step.get("uses"))],
             {
                 "uses": "actions/setup-node@v4",
                 "with": {
@@ -100,9 +102,9 @@ def _gh_e2e() -> dict[str, Any]:
                 },
             },
             {
-                "name": "Backend venv",
+                "name": "Backend dependencies",
                 "working-directory": "backend",
-                "run": "python -m venv .venv && .venv/bin/python -m pip install -e '.[dev]'",
+                "run": bp.ci.e2e_install,
             },
             {
                 "name": "Frontend deps",
@@ -119,7 +121,17 @@ def _gh_e2e() -> dict[str, Any]:
     }
 
 
-def _gh_security(has_frontend: bool) -> dict[str, Any]:
+def _without_cache(step: dict[str, Any]) -> dict[str, Any]:
+    if "with" not in step:
+        return step
+    return {
+        **step,
+        "with": {k: v for k, v in step["with"].items() if k not in ("cache", "cache-dependency-path")},
+    }
+
+
+def _gh_security(project: Project, has_frontend: bool) -> dict[str, Any]:
+    bp = packs.backend_pack(project)
     steps: list[dict[str, Any]] = [
         {"uses": "actions/checkout@v4", "with": {"fetch-depth": 0}},
         {
@@ -127,12 +139,11 @@ def _gh_security(has_frontend: bool) -> dict[str, Any]:
             "uses": "gitleaks/gitleaks-action@v2",
             "env": {"GITHUB_TOKEN": "${{ secrets.GITHUB_TOKEN }}"},
         },
-        {"uses": "actions/setup-python@v5", "with": {"python-version": PY}},
+        *[_without_cache(step) for step in bp.ci.gh_setup],
         {
-            "name": "Python dependencies and SAST",
+            "name": "Backend dependencies and SAST",
             "working-directory": "backend",
-            "run": "python -m pip install --upgrade pip setuptools && pip install -e '.[dev]' && "
-            "pip-audit --skip-editable && bandit -r app -q",
+            "run": " && ".join([bp.ci.install, *bp.ci.security]),
         },
     ]
     if has_frontend:
@@ -226,8 +237,8 @@ def github_workflow(project: Project) -> dict[str, Any]:
     jobs: dict[str, Any] = {"backend": _gh_backend(project)}
     if "frontend" in comps:
         jobs["frontend"] = _gh_frontend()
-        jobs["e2e"] = _gh_e2e()
-    jobs["security"] = _gh_security("frontend" in comps)
+        jobs["e2e"] = _gh_e2e(project)
+    jobs["security"] = _gh_security(project, "frontend" in comps)
     jobs["images"] = _gh_images(comps, project.slug)
     jobs["deploy-staging"] = _gh_deploy("staging", "images")
     jobs["deploy-prod"] = _gh_deploy("prod", "deploy-staging")
@@ -246,22 +257,19 @@ def github_workflow(project: Project) -> dict[str, Any]:
 
 def gitlab_pipeline(project: Project) -> dict[str, Any]:
     comps = containers.require(project)
+    bp = packs.backend_pack(project)
     doc: dict[str, Any] = {
         "stages": ["check", "test", "security", "build", "deploy"],
         "variables": {"PIP_CACHE_DIR": "$CI_PROJECT_DIR/.cache/pip"},
         "backend:check": {
             "stage": "check",
-            "image": f"python:{PY}-slim",
-            "before_script": [
-                "cd backend",
-                "pip install --upgrade pip setuptools",
-                "pip install -e '.[dev]'",
-            ],
-            "script": ["ruff check .", "mypy app"],
+            "image": bp.ci.gitlab_image,
+            "before_script": ["cd backend", bp.ci.install],
+            "script": [*bp.ci.lint, *bp.ci.typecheck],
         },
         "backend:test": {
             "stage": "test",
-            "image": f"python:{PY}-slim",
+            "image": bp.ci.gitlab_image,
             "services": ["postgres:16-alpine"],
             "variables": {
                 "POSTGRES_USER": "ci",
@@ -270,23 +278,14 @@ def gitlab_pipeline(project: Project) -> dict[str, Any]:
                 "TEST_DATABASE_URL": "postgresql+psycopg://ci:ci@postgres:5432/ci",
                 "ENVIRONMENT": "test",
             },
-            "before_script": ["cd backend", "pip install -e '.[dev]'"],
-            "script": [
-                packs.backend_pack(project).ci_migrate,
-                "pytest --junitxml=junit.xml --cov=app --cov-report=xml --cov-fail-under=80",
-            ],
+            "before_script": ["cd backend", bp.ci.install],
+            "script": [bp.ci_migrate, bp.ci.test],
             "artifacts": {"when": "always", "reports": {"junit": "backend/junit.xml"}},
         },
-        "security:python": {
+        "security:backend": {
             "stage": "security",
-            "image": f"python:{PY}-slim",
-            "script": [
-                "cd backend",
-                "pip install --upgrade pip setuptools",
-                "pip install -e '.[dev]'",
-                "pip-audit --skip-editable",
-                "bandit -r app -q",
-            ],
+            "image": bp.ci.gitlab_image,
+            "script": ["cd backend", bp.ci.install, *bp.ci.security],
         },
         "security:secrets": {
             "stage": "security",

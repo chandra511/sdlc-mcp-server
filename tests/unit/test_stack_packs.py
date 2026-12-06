@@ -22,7 +22,7 @@ def _project(stack: dict[str, Any] | None) -> Project:
 
 
 def test_registry_selects_pack_from_preset() -> None:
-    assert set(packs.BACKEND_PACKS) == {"fastapi", "django"}
+    assert set(packs.BACKEND_PACKS) == {"fastapi", "django", "express"}
     assert all(isinstance(p, BackendPack) for p in packs.BACKEND_PACKS.values())
     assert packs.backend_pack(_project(None)).framework == "fastapi"  # projects from before packs existed
     for name, preset in STACK_PRESETS.items():

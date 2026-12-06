@@ -12,7 +12,8 @@ from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import ApiEndpoint, DataEntity, Project
 from sdlc_forge.services import codegen_python as cg
 from sdlc_forge.services import datamodel, migration_review
-from sdlc_forge.services.packs.base import BackendPack, Command, Design, GovernanceMarker
+from sdlc_forge.services.packs.base import Command, Design, GovernanceMarker
+from sdlc_forge.services.packs.python import PythonBackendPack
 
 BACKEND = "backend"
 STATIC: list[tuple[str, str, str]] = [
@@ -119,7 +120,7 @@ def register_extras(user: DataEntity | None) -> tuple[list[str], str]:
     return register_extra, register_json
 
 
-class FastApiPack(BackendPack):
+class FastApiPack(PythonBackendPack):
     framework: ClassVar[str] = "fastapi"
     title: ClassVar[str] = "FastAPI + SQLAlchemy 2.0 + Alembic"
     template_dir: ClassVar[str] = "backend-fastapi"
@@ -282,6 +283,7 @@ class FastApiPack(BackendPack):
     def e2e_commands(self) -> dict[str, list[str]]:
         return {
             "migrate": ["-m", "alembic", "upgrade", "head"],
+            "seed": ["-m", "app.seed", "--count", "3", "--force"],
             "serve": ["-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "{port}"],
         }
 
@@ -344,19 +346,24 @@ def append_stubs(
     region: str,
     header: str,
     dry_run: bool,
+    defined: str = r"^def {name}\(",
+    gap: str = "\n\n",
 ) -> dict[str, Any]:
     """Shared by packs: refresh the import region of a hand-edited stub module and append stubs for
-    functions it does not define yet."""
+    functions it does not define yet (``defined``: regex, with {name}, that finds an existing one;
+    ``gap``: what goes before each stub, i.e. the blank lines the language's formatter wants)."""
     if path.exists():
         current = path.read_text(encoding="utf-8")
         merged = merge_regions(current, region) or current
         missing = [
-            (fn, code) for fn, code in funcs if not re.search(rf"^def {re.escape(fn)}\(", current, re.M)
+            (fn, code)
+            for fn, code in funcs
+            if not re.search(defined.format(name=re.escape(fn)), current, re.M)
         ]
-        new = merged.rstrip("\n") + "\n" + "".join("\n\n" + code for _, code in missing)
+        new = merged.rstrip("\n") + "\n" + "".join(gap + code for _, code in missing)
     else:
         missing = funcs
-        new = header + "".join("\n\n" + code for _, code in funcs)
+        new = header + "".join(gap + code for _, code in funcs)
     if not dry_run and new != (path.read_text(encoding="utf-8") if path.exists() else None):
         workspace.write_text(path, new)
     return {"stubs_added": [fn for fn, _ in missing]}

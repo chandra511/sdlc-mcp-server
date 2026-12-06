@@ -21,8 +21,9 @@ from sdlc_forge.db.models import ApiEndpoint, DataEntity, Project
 from sdlc_forge.services import codegen_django as dj
 from sdlc_forge.services import codegen_python as cg
 from sdlc_forge.services import datamodel, migration_review
-from sdlc_forge.services.packs.base import BackendPack, Command, Design, GovernanceMarker
+from sdlc_forge.services.packs.base import Command, Design, GovernanceMarker
 from sdlc_forge.services.packs.fastapi import append_stubs
+from sdlc_forge.services.packs.python import PythonBackendPack
 
 BACKEND = "backend"
 STATIC: list[tuple[str, str, str]] = [
@@ -123,7 +124,7 @@ def migration_name(message: str) -> str:
     return name or "change"
 
 
-class DjangoPack(BackendPack):
+class DjangoPack(PythonBackendPack):
     framework: ClassVar[str] = "django"
     title: ClassVar[str] = "Django 5.2 + Django REST framework"
     template_dir: ClassVar[str] = "backend-django"
@@ -187,6 +188,8 @@ class DjangoPack(BackendPack):
         for pkg in PACKAGES:
             files.append(GenFile(f"{BACKEND}/{pkg}/__init__.py", "", "once"))
         files.append(GenFile(f"{BACKEND}/.gitignore", BACKEND_GITIGNORE, "owned"))
+        # Record-ownership rules (app/services/base.py imports them); design_files() fills them in.
+        files.append(GenFile(f"{BACKEND}/app/core/ownership.py", cg.build_ownership({})))
         if ctx["needs_argon2"]:
             files.append(
                 GenFile(f"{BACKEND}/app/core/passwords.py", render(f"{pack}/app/core/passwords.py.j2", **ctx))
@@ -201,7 +204,11 @@ class DjangoPack(BackendPack):
 
     def design_files(self, design: Design) -> list[GenFile]:
         entities, by_name = design.entities, design.by_name
-        files = [GenFile(f"{BACKEND}/app/models/__init__.py", dj.build_models_init(entities))]
+        owners = self.ownership_rules(design)
+        files = [
+            GenFile(f"{BACKEND}/app/core/ownership.py", cg.build_ownership(owners)),
+            GenFile(f"{BACKEND}/app/models/__init__.py", dj.build_models_init(entities)),
+        ]
         for e in entities:
             mod = cg.module_name(e)
             files += [
@@ -219,7 +226,9 @@ class DjangoPack(BackendPack):
             files.append(
                 GenFile(
                     f"{BACKEND}/tests/api/test_{mod}.py",
-                    dj.build_entity_tests(routes, by_name, design.role_default),
+                    dj.build_entity_tests(
+                        routes, by_name, design.role_default, owners.get(name) if design.auth else None
+                    ),
                 )
             )
         files.append(GenFile(f"{BACKEND}/tests/factories.py", dj.build_factories(entities, by_name)))
@@ -231,6 +240,15 @@ class DjangoPack(BackendPack):
             )
         )
         return files
+
+    def ownership_rules(self, design: Design) -> dict[str, tuple[str, list[str]]]:
+        return cg.ownership_rules(design.entities, design.endpoints)
+
+    def generate_note(self) -> str:
+        return super().generate_note() + (
+            " Records with an owner (a reference to User) are visible only to their owner and to the roles "
+            "in app/core/ownership.py."
+        )
 
     def write_custom(
         self,
@@ -266,6 +284,7 @@ class DjangoPack(BackendPack):
     def e2e_commands(self) -> dict[str, list[str]]:
         return {
             "migrate": ["manage.py", "migrate", "--noinput"],
+            "seed": ["-m", "app.seed", "--count", "3", "--force"],
             "serve": ["manage.py", "runserver", "127.0.0.1:{port}", "--noreload"],
         }
 

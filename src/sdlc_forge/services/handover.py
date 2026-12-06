@@ -30,7 +30,7 @@ from sdlc_forge.db.models import (
     Stakeholder,
     TestRun,
 )
-from sdlc_forge.services import api, containers, ops
+from sdlc_forge.services import api, containers, ops, packs
 from sdlc_forge.services import environments as envs
 from sdlc_forge.services.common import to_dict
 from sdlc_forge.services.projects import ensure_ignored
@@ -259,19 +259,6 @@ async def docs_site_build(workspace: Workspace, runner: Runner, project: Project
 
 # ---- licenses -----------------------------------------------------------------------------------------------
 
-_LICENSE_SCRIPT = """import importlib.metadata as md, json, sys
-out = []
-for d in md.distributions():
-    m = d.metadata
-    name = m.get("Name") or ""
-    lic = m.get("License-Expression") or ""
-    if not lic or len(lic) > 80:
-        classifiers = [c.split("::")[-1].strip() for c in (m.get_all("Classifier") or []) if c.startswith("License ::")]
-        lic = "; ".join(classifiers) or (m.get("License") or "")[:80]
-    out.append({"package": name, "version": d.version, "license": lic.strip() or "UNKNOWN"})
-json.dump(sorted(out, key=lambda r: r["package"].lower()), open(sys.argv[1], "w", encoding="utf-8"))
-"""
-
 
 def classify(license_text: str) -> str:
     up = license_text.upper().replace(" ", "-")
@@ -289,20 +276,20 @@ def classify(license_text: str) -> str:
 async def license_report(workspace: Workspace, runner: Runner, project: Project) -> dict[str, Any]:
     root = workspace.project_dir(project.slug)
     rows: list[dict[str, Any]] = []
-    py = Runner.venv_python(root / "backend" / ".venv")
-    if py.is_file():
-        script = workspace.project_path(project.slug, ".sdlc/scripts/licenses.py")
-        workspace.write_text(script, _LICENSE_SCRIPT)
-        out = workspace.project_path(project.slug, ".sdlc/scripts/licenses.json")
-        res = await runner.run([str(py), str(script), str(out)], cwd=root / "backend", timeout=120)
-        if res.ok and out.is_file():
-            for r in json.loads(out.read_text(encoding="utf-8")):
-                if r["package"].lower() in ("pip", "setuptools", "wheel") or r["package"] in (
-                    project.slug,
-                    f"{project.slug}-backend",
-                ):
-                    continue
-                rows.append({"side": "backend", **r})
+    backend_pack = packs.backend_pack(project)
+    if backend_pack.runtime(root / "backend") is not None:
+        installed = await backend_pack.installed_packages(runner, root / "backend")
+        for pkg in installed or []:
+            if pkg["dev"] or pkg["name"] in (project.slug, f"{project.slug}-backend"):
+                continue
+            rows.append(
+                {
+                    "side": "backend",
+                    "package": pkg["name"],
+                    "version": pkg["version"],
+                    "license": pkg["license"] or "UNKNOWN",
+                }
+            )
     lock = root / "frontend" / "package-lock.json"
     if lock.is_file():
         data = json.loads(lock.read_text(encoding="utf-8"))

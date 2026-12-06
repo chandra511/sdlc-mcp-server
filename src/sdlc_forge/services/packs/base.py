@@ -5,10 +5,15 @@ under ``backend/`` and tells the rest of SDLC Forge how to operate it: which com
 export the live OpenAPI document, where migrations live and how to review them, what runs inside the
 container image, and which files prove the security controls the compliance checklists look for.
 
+A pack also brings its *toolchain*: how dependencies are installed, which program runs the code (a
+project virtualenv's Python, or Node), how tests, linters, type checkers and scanners are invoked and which
+output format each one produces. ``packs.python.PythonBackendPack`` and ``packs.node.NodeBackendPack``
+implement those hooks once per language.
+
 Everything else (design validation, the file writer with region-marked regeneration and the hash manifest,
-virtualenv install, pytest runs, compose/Kubernetes/CI generation, quality and security scanners, gates)
-is shared and calls into the pack through this interface. ``docs/stack-packs.md`` is the guide for
-writing a new pack.
+the runner policy, result parsing, compose/Kubernetes/CI generation, findings, gates) is shared and calls
+into the pack through this interface; it never branches on the framework. ``docs/stack-packs.md`` is the
+guide for writing a new pack.
 """
 
 from __future__ import annotations
@@ -19,6 +24,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from sdlc_forge.core.codegen import GenFile
+from sdlc_forge.core.runner import Runner
 from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import ApiEndpoint, DataEntity, Project
 from sdlc_forge.services import codegen_python as cg
@@ -26,11 +32,46 @@ from sdlc_forge.services import codegen_python as cg
 
 @dataclass(frozen=True)
 class Command:
-    """A command run with the backend's virtualenv Python: ``python <args>`` in backend/, with extra
-    environment variables."""
+    """A command run in backend/ with extra environment variables: the pack's runtime
+    (``BackendPack.runtime``: the virtualenv Python, or node) followed by ``args``; or, when ``program`` is
+    set, that allowlisted executable (e.g. ``npm``) followed by ``args``."""
 
     args: list[str]
     env: dict[str, str] = field(default_factory=dict)
+    program: str | None = None
+
+
+@dataclass(frozen=True)
+class ToolRun:
+    """A quality or security tool run on the backend: the command, the name recorded on the scan, and the
+    output format SDLC Forge parses (one of PARSERS in services.toolparse)."""
+
+    tool: str
+    format: str
+    command: Command
+    timeout: float = 900
+
+
+@dataclass(frozen=True)
+class CiProfile:
+    """Shell steps (run in backend/) for the generated CI pipelines (GitHub Actions and GitLab CI)."""
+
+    #: GitHub Actions steps that set up the language runtime (e.g. actions/setup-python)
+    gh_setup: list[dict[str, Any]]
+    #: container image for GitLab CI jobs
+    gitlab_image: str
+    #: installs the backend with its dev tools
+    install: str
+    lint: list[str]
+    typecheck: list[str]
+    #: runs the tests with coverage (fails under 80%) and writes junit.xml
+    test: str
+    #: dependency audit and SAST
+    security: list[str]
+    #: files under backend/ kept as test artifacts
+    artifacts: list[str]
+    #: installs the backend for the Playwright job (run in backend/)
+    e2e_install: str
 
 
 @dataclass
@@ -74,17 +115,99 @@ class BackendPack(ABC):
     ci_migrate: ClassVar[str]
     #: SQL (psql -tAc) printing the schema version of a restored database (disaster-recovery drill)
     schema_version_sql: ClassVar[str]
-    #: Python run in the venv (argv[1] = output path) that writes the live OpenAPI document as JSON
+    #: script run with script_args (first argument = output path) that writes the live OpenAPI document as
+    #: JSON; it is saved under .sdlc/scripts/ with script_suffix
     openapi_export_script: ClassVar[str]
-    #: Python run in the venv for db_query: argv[1] = database url, argv[2] = SQL, argv[3] = row limit;
-    #: prints {"columns", "rows", "truncated"} as JSON on its last line and never writes
+    #: script for db_query, run with script_args: database url, SQL, row limit; prints
+    #: {"columns", "rows", "truncated"} as JSON on its last line and never writes
     query_script: ClassVar[str]
-    #: import lines and fixture signature for acceptance-test stubs (testing_acceptance_stubs)
-    acceptance_imports: ClassVar[list[str]]
-    acceptance_fixtures: ClassVar[str]
     #: control -> file and marker: authentication, lockout, refresh, passwords, headers, validation,
     #: errors, logging (see services.governance)
     governance: ClassVar[dict[str, GovernanceMarker]]
+    #: file name pattern of migration scripts in migrations_rel
+    migration_glob: ClassVar[str] = "*.py"
+    #: (glob under backend/, regex with groups router, method, path) for the static route scan of api_drift;
+    #: route registrations must look like ``router.get("/path"`` so drift is found without importing the app
+    route_scan: ClassVar[tuple[str, str]]
+
+    # ---- toolchain --------------------------------------------------------------------------------------
+    #: package ecosystem of the backend's dependencies ("pypi" or "npm"): SBOM purls, licence and update
+    #: reports
+    ecosystem: ClassVar[str]
+    #: file suffix for scripts SDLC Forge writes and runs with script_args (".py", ".mjs")
+    script_suffix: ClassVar[str]
+    #: load generator for testing_load (run with script_args: url, users, seconds; prints JSON metrics)
+    load_test_script: ClassVar[str]
+    ci: ClassVar[CiProfile]
+
+    @abstractmethod
+    def runtime(self, backend: Path) -> str | None:
+        """The program that runs the backend's code (argv[0] of every Command without ``program``): the
+        project virtualenv's python, or ``node``. None until backend_install has installed the
+        dependencies."""
+
+    @abstractmethod
+    async def install(self, runner: Runner, backend: Path, *, upgrade: bool) -> dict[str, Any]:
+        """Install the backend with its dev tools: {"ok", "steps": [...], ...}."""
+
+    def script_args(self, script: str, *args: str) -> list[str]:
+        """Arguments after the runtime that run one of SDLC Forge's helper scripts."""
+        return [script, *args]
+
+    @abstractmethod
+    def test_command(
+        self, *, junit: Path, coverage_dir: Path | None, keyword: str | None, path: str | None
+    ) -> Command:
+        """Run the generated suite, writing JUnit XML to ``junit`` (and coverage to ``coverage_dir``)."""
+
+    @abstractmethod
+    def coverage_percent(self, output: str, coverage_dir: Path) -> int | None:
+        """Total line coverage after test_command ran with coverage."""
+
+    @abstractmethod
+    def seed_command(self, count: int) -> Command:
+        """Insert development seed data."""
+
+    @abstractmethod
+    def lint_tool(self, *, fix: bool) -> ToolRun: ...
+
+    @abstractmethod
+    def complexity_tool(self, limit: int) -> ToolRun:
+        """Functions with cyclomatic complexity above ``limit`` (same format as lint_tool)."""
+
+    @abstractmethod
+    def format_commands(self, *, check: bool) -> list[Command]:
+        """Format the code (``check``: only report); the first command's output is read by format_summary."""
+
+    @abstractmethod
+    def format_summary(self, output: str, *, check: bool) -> tuple[int, list[str]]:
+        """(files reformatted or to reformat, files that would be reformatted when ``check``)."""
+
+    @abstractmethod
+    def typecheck_tool(self) -> ToolRun: ...
+
+    @abstractmethod
+    def sast_tool(self) -> ToolRun: ...
+
+    @abstractmethod
+    def audit_tool(self) -> ToolRun:
+        """Known vulnerabilities in the installed dependencies."""
+
+    @abstractmethod
+    async def installed_packages(self, runner: Runner, backend: Path) -> list[dict[str, Any]] | None:
+        """Installed third-party packages: [{"name", "version", "dev": bool, "license": str | None}]
+        (None when they cannot be listed)."""
+
+    @abstractmethod
+    def outdated_command(self) -> Command:
+        """Lists outdated dependencies; parsed by services.toolparse.parse_outdated(ecosystem, output)."""
+
+    @abstractmethod
+    def acceptance_stub(
+        self, key: str, title: str, story: str, criteria: list[str]
+    ) -> tuple[str, str, dict[str, str]]:
+        """(path under backend/, content, extra files {path: content} created if missing) for the skipped
+        acceptance tests of one story."""
 
     # ---- code generation ----------------------------------------------------------------------------
 
@@ -130,12 +253,17 @@ class BackendPack(ABC):
 
     @abstractmethod
     def run_args(self, port: int) -> list[str]:
-        """Arguments after the venv python that start the dev server on 127.0.0.1:<port>."""
+        """Arguments after the runtime that start the dev server on 127.0.0.1:<port>."""
 
     @abstractmethod
     def e2e_commands(self) -> dict[str, list[str]]:
-        """For the frontend's Playwright harness: {"migrate": [...], "serve": [... "{port}" ...]} run with
-        the backend's venv python ("{port}" is replaced by the port)."""
+        """For the frontend's Playwright harness: {"migrate": [...], "seed": [...],
+        "serve": [... "{port}" ...]} run with the runtime ("{port}" is replaced by the port)."""
+
+    @abstractmethod
+    def e2e_runtime_js(self) -> str:
+        """A JavaScript expression for the runtime in the Playwright starter (``backend`` is the backend
+        folder, ``join`` is node:path's)."""
 
     # ---- migrations ------------------------------------------------------------------------------------
 
@@ -144,7 +272,7 @@ class BackendPack(ABC):
 
     def migration_files(self, backend: Path) -> list[Path]:
         d = self.migrations_dir(backend)
-        return sorted(p for p in d.glob("*.py") if p.name != "__init__.py") if d.is_dir() else []
+        return sorted(p for p in d.glob(self.migration_glob) if p.name != "__init__.py") if d.is_dir() else []
 
     @abstractmethod
     def revision_of(self, path: Path) -> str | None:
@@ -192,4 +320,5 @@ class BackendPack(ABC):
             "templates": self.template_dir,
             "migrations": f"backend/{self.migrations_rel}",
             "container_migrate": self.container_migrate,
+            "ecosystem": self.ecosystem,
         }

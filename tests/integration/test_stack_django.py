@@ -90,6 +90,16 @@ async def test_django_backend_generated_from_design(app: App) -> None:
         settings = (be / "app/settings.py").read_text(encoding="utf-8")
         assert "drf_spectacular" in settings and "SECRET_KEY" in settings
         assert (be / "tests/api/test_orders.py").is_file() and (be / "tests/test_auth.py").is_file()
+        # Record ownership: orders belong to their customer; staff see every order.
+        assert gen["ownership"] == {"Order": {"owner_column": "customer_id", "bypass_roles": ["staff"]}}
+        ownership = (be / "app/core/ownership.py").read_text(encoding="utf-8")
+        assert "'Order': OwnerRule(column='customer_id', bypass_roles=frozenset({'staff'}))" in ownership
+        order_views = (be / "app/api/v1/orders.py").read_text(encoding="utf-8")
+        assert "OrderService(current_user(request))" in order_views
+        order_tests = (be / "tests/api/test_orders.py").read_text(encoding="utf-8")
+        assert "def test_order_records_of_other_users_are_hidden" in order_tests
+        assert "other.refresh_from_db()" in order_tests and "db.refresh" not in order_tests
+        assert "def test_order_privileged_role_sees_every_record" in order_tests
 
         # Regeneration is stable and keeps the user's custom code.
         again = await call(c, "backend_generate", project=slug)
@@ -143,7 +153,13 @@ async def test_django_backend_works_end_to_end(app: App) -> None:
         assert lint["backend"]["errors"] == 0 and lint["backend"]["problems"] == 0, lint
         assert (await call(c, "quality_typecheck", project=slug))["backend"]["ok"]
         assert (await call(c, "sast_scan", project=slug))["ok"]
-        assert (await call(c, "smoke_test", project=slug))["ok"]
+        # on its own port so a busy 8765 on the host does not matter
+        started = await call(c, "backend_run", project=slug, port=18766)
+        assert started["healthy"], started
+        try:
+            assert (await call(c, "smoke_test", project=slug))["ok"]
+        finally:
+            await call(c, "backend_stop", project=slug)
 
         # A destructive change is caught by review and needs confirmation to apply; then it rolls back.
         await call(

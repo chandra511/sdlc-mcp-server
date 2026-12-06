@@ -50,6 +50,10 @@ ignore = ["S603", "S101"]
 # Builds generated source code from long string templates.
 "src/sdlc_forge/services/codegen_python.py" = ["E501"]
 "src/sdlc_forge/services/codegen_ts.py" = ["E501"]
+"src/sdlc_forge/services/codegen_express.py" = ["E501"]
+"src/sdlc_forge/services/packs/express.py" = ["E501"]  # embedded Node scripts
+"src/sdlc_forge/services/packs/node.py" = ["E501"]  # embedded Node scripts
+"src/sdlc_forge/services/migration_review.py" = ["E501"]  # finding texts
 "src/sdlc_forge/services/containers.py" = ["E501"]  # embedded Helm/YAML templates
 "src/sdlc_forge/services/cicd.py" = ["E501"]  # embedded pipeline definitions
 "src/sdlc_forge/services/ops.py" = ["E501"]  # embedded PromQL, compose and shell

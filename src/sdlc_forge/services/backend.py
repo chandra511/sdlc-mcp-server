@@ -23,7 +23,7 @@ from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import ApiEndpoint, DataEntity, Environment, Project
 from sdlc_forge.services import api, datamodel, packs
 from sdlc_forge.services import codegen_python as cg
-from sdlc_forge.services.packs import BackendPack
+from sdlc_forge.services.packs import BackendPack, Command
 
 BACKEND = "backend"
 HEALTH_ENDPOINTS = [
@@ -90,10 +90,6 @@ def pack(project: Project) -> BackendPack:
 
 def backend_dir(workspace: Workspace, project: Project) -> Path:
     return workspace.project_path(project.slug, BACKEND)
-
-
-def venv_python(workspace: Workspace, project: Project) -> Path:
-    return Runner.venv_python(backend_dir(workspace, project) / ".venv")
 
 
 def dev_database_url(engine: str, slug: str, password: str | None = None) -> str:
@@ -523,27 +519,7 @@ def add_resource(
 
 async def install(workspace: Workspace, runner: Runner, project: Project, *, upgrade: bool) -> dict[str, Any]:
     require_scaffold(project)
-    bdir = backend_dir(workspace, project)
-    py = venv_python(workspace, project)
-    steps = []
-    if not py.is_file():
-        res = await runner.run(["python", "-m", "venv", ".venv"], cwd=bdir, timeout=300)
-        steps.append({"step": "create .venv", **_brief(res)})
-        if not res.ok:
-            return {"ok": False, "steps": steps}
-    # A new venv ships the pip/setuptools bundled with Python, which usually have known vulnerabilities.
-    res = await runner.run(
-        [str(py), "-m", "pip", "install", "--upgrade", "--disable-pip-version-check", "pip", "setuptools"],
-        cwd=bdir,
-        timeout=600,
-    )
-    steps.append({"step": "upgrade pip and setuptools", **_brief(res)})
-    args = [str(py), "-m", "pip", "install", "--disable-pip-version-check", "-e", ".[dev]"]
-    if upgrade:
-        args.insert(4, "--upgrade")
-    res = await runner.run(args, cwd=bdir, timeout=1800)
-    steps.append({"step": "pip install -e .[dev]", **_brief(res)})
-    return {"ok": res.ok, "python": str(py), "steps": steps}
+    return await pack(project).install(runner, backend_dir(workspace, project), upgrade=upgrade)
 
 
 def _brief(res: Any) -> dict[str, Any]:
@@ -558,11 +534,56 @@ def _brief(res: Any) -> dict[str, Any]:
     }
 
 
-def _require_venv(workspace: Workspace, project: Project) -> Path:
-    py = venv_python(workspace, project)
-    if not py.is_file():
+def require_runtime(workspace: Workspace, project: Project) -> str:
+    """The program that runs the backend's code (venv python, node); raises until backend_install ran."""
+    runtime = pack(project).runtime(backend_dir(workspace, project))
+    if runtime is None:
         raise SDLCError("backend dependencies are not installed; run backend_install first")
-    return py
+    return runtime
+
+
+def argv(workspace: Workspace, project: Project, cmd: Command) -> list[str]:
+    """The full command line of a pack Command."""
+    if cmd.program:
+        return [cmd.program, *cmd.args]
+    return [require_runtime(workspace, project), *cmd.args]
+
+
+async def run_command(
+    workspace: Workspace,
+    runner: Runner,
+    project: Project,
+    cmd: Command,
+    *,
+    timeout: float = 300,
+    confirmed: bool = False,
+) -> Any:
+    """Run a pack Command in backend/ through the runner (allowlist, timeouts, redaction, audit log)."""
+    return await runner.run(
+        argv(workspace, project, cmd),
+        cwd=backend_dir(workspace, project),
+        timeout=timeout,
+        confirmed=confirmed,
+        env=cmd.env or None,
+    )
+
+
+async def run_script(
+    workspace: Workspace,
+    runner: Runner,
+    project: Project,
+    name: str,
+    content: str,
+    *args: str,
+    timeout: float,
+) -> Any:
+    """Write one of SDLC Forge's helper scripts to .sdlc/scripts/ and run it with the pack's runtime."""
+    bp = pack(project)
+    script = workspace.project_path(project.slug, f".sdlc/scripts/{name}{bp.script_suffix}")
+    workspace.write_text(script, content)
+    return await run_command(
+        workspace, runner, project, Command(bp.script_args(str(script), *args)), timeout=timeout
+    )
 
 
 def parse_junit(path: Path) -> dict[str, Any]:
@@ -605,22 +626,17 @@ async def test(
     coverage: bool,
 ) -> dict[str, Any]:
     require_scaffold(project)
-    py = _require_venv(workspace, project)
-    bdir = backend_dir(workspace, project)
+    require_runtime(workspace, project)
     reports = workspace.project_path(project.slug, ".sdlc/reports")
     reports.mkdir(parents=True, exist_ok=True)
     junit = reports / "backend-junit.xml"
     junit.unlink(missing_ok=True)
-    args = [str(py), "-m", "pytest", "-p", "no:cacheprovider", f"--junitxml={junit}"]
-    if coverage:
-        cov_xml = reports / "backend-coverage.xml"
-        args += ["--cov=app", f"--cov-report=xml:{cov_xml}", "--cov-report=term"]
-    if keyword:
-        args += ["-k", keyword]
     if path:
         workspace.project_path(project.slug, f"{BACKEND}/{path}")  # validates the path
-        args.append(path)
-    res = await runner.run(args, cwd=bdir, timeout=1800)
+    cmd = pack(project).test_command(
+        junit=junit, coverage_dir=reports if coverage else None, keyword=keyword, path=path
+    )
+    res = await run_command(workspace, runner, project, cmd, timeout=1800)
     out: dict[str, Any] = {
         "ok": res.ok,
         "exit_code": res.exit_code,
@@ -633,20 +649,19 @@ async def test(
     else:
         out["output_tail"] = (res.stdout + res.stderr).strip().splitlines()[-30:]
     if coverage:
-        m = re.search(r"^TOTAL\s+\d+\s+\d+\s+(\d+)%", res.stdout, re.M)
-        out["coverage_percent"] = int(m.group(1)) if m else None
+        out["coverage_percent"] = pack(project).coverage_percent(res.stdout, reports)
     return out
 
 
 def run(workspace: Workspace, procs: ProcessManager, project: Project, *, port: int) -> dict[str, Any]:
     require_scaffold(project)
-    py = _require_venv(workspace, project)
+    runtime = require_runtime(workspace, project)
     if not 1024 <= port <= 65535:
         raise SDLCError("port must be between 1024 and 65535")
     url = f"http://127.0.0.1:{port}"
     proc = procs.start(
         f"{project.slug}:backend",
-        [str(py), *pack(project).run_args(port)],
+        [runtime, *pack(project).run_args(port)],
         cwd=backend_dir(workspace, project),
         url=url,
     )
@@ -662,17 +677,13 @@ def run(workspace: Workspace, procs: ProcessManager, project: Project, *, port: 
 async def openapi_check(s: Session, workspace: Workspace, runner: Runner, project: Project) -> dict[str, Any]:
     """Export the live OpenAPI document from the generated app and compare it with the design."""
     require_scaffold(project)
-    py = _require_venv(workspace, project)
-    script = workspace.project_path(project.slug, ".sdlc/scripts/export_openapi.py")
-    workspace.write_text(script, pack(project).openapi_export_script)
+    bp = pack(project)
+    script = workspace.project_path(project.slug, f".sdlc/scripts/export_openapi{bp.script_suffix}")
+    workspace.write_text(script, bp.openapi_export_script)
     out_file = workspace.project_path(project.slug, "docs/api/openapi.live.json")
     out_file.parent.mkdir(parents=True, exist_ok=True)
-    res = await runner.run(
-        [str(py), str(script), str(out_file)],
-        cwd=backend_dir(workspace, project),
-        timeout=120,
-        env={"ENVIRONMENT": "test"},
-    )
+    cmd = Command(bp.script_args(str(script), str(out_file)), {"ENVIRONMENT": "test"})
+    res = await run_command(workspace, runner, project, cmd, timeout=120)
     if not res.ok:
         return {"ok": False, "error": "could not import the app", **_brief(res)}
     live = json.loads(out_file.read_text(encoding="utf-8"))

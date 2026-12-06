@@ -29,14 +29,16 @@ def _reset_login_throttle() -> Iterator[None]:
 
 @pytest.fixture
 def headers_for(db: None) -> Callable[..., dict[str, str]]:
-    """headers_for(role=None) -> Authorization headers for a new user (with that role, if given)."""
+    """headers_for(role=None, user=None) -> Authorization headers for ``user``, or for a new user (with
+    that role, if given)."""
     from app.core.security import create_access_token
     from tests.factories import make_user
 
-    def make(role: str | None = None, **overrides: Any) -> dict[str, str]:
-        if role is not None:
-            overrides["role"] = role
-        user = make_user(db, **overrides)
+    def make(role: str | None = None, user: Any = None, **overrides: Any) -> dict[str, str]:
+        if user is None:
+            if role is not None:
+                overrides["role"] = role
+            user = make_user(db, **overrides)
         return {"Authorization": f"Bearer {create_access_token(user.pk, getattr(user, 'role', None))}"}
 
     return make
