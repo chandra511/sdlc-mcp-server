@@ -40,12 +40,26 @@ def _ok(stdout: str = "", exit_code: int = 0) -> RunResult:
 
 
 def test_every_provider_implements_the_contract() -> None:
-    for cls in (providers.ComposeProvider, providers.SshProvider, k8s.K8sProvider):
+    from sdlc_forge.services.aws_ecs import EcsProvider
+    from sdlc_forge.services.azure_aca import AcaProvider
+    from sdlc_forge.services.gcp_cloudrun import CloudRunProvider
+    from sdlc_forge.services.knative import KnativeProvider
+
+    classes = (
+        providers.ComposeProvider,
+        providers.SshProvider,
+        k8s.K8sProvider,
+        KnativeProvider,
+        EcsProvider,
+        AcaProvider,
+        CloudRunProvider,
+    )
+    for cls in classes:
         for method in CONTRACT:
             impl = getattr(cls, method)
             assert impl is not getattr(providers.Provider, method), f"{cls.__name__}.{method} missing"
             assert inspect.iscoroutinefunction(impl)
-    assert providers.PROVIDERS == ("compose", "ssh-vm", "k8s")
+    assert tuple(c.name for c in classes) == providers.PROVIDERS
 
 
 # ---- the delivery policy against a fake provider -------------------------------------------------

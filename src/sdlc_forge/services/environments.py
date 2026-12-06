@@ -86,8 +86,10 @@ def create(
         raise SDLCError("environment names are lowercase letters, digits and '-' (e.g. qa, uat-2)")
     if s.scalar(select(Environment).where(Environment.project_id == project.id, Environment.name == name)):
         raise SDLCError(f"environment {name!r} already exists")
-    if provider not in ("compose", "ssh-vm", "k8s"):
-        raise SDLCError("provider must be compose, ssh-vm or k8s")
+    from sdlc_forge.services.providers import PROVIDERS
+
+    if provider not in PROVIDERS:
+        raise SDLCError(f"provider must be one of {', '.join(PROVIDERS)}")
     order = (
         promotion_order
         if promotion_order is not None

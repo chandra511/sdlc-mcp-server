@@ -25,13 +25,17 @@ def register(app: App) -> None:
     def env_create(
         project: str,
         name: str,
-        provider: Literal["compose", "ssh-vm", "k8s"] = "compose",
+        provider: Literal[
+            "compose", "ssh-vm", "k8s", "knative", "aws-ecs", "azure-aca", "gcp-cloudrun"
+        ] = "compose",
         url: str | None = None,
         protected: bool = False,
         promotion_order: int | None = None,
     ) -> dict[str, Any]:
         """Add an environment (e.g. qa, uat) next to the default dev, staging and prod. Protected environments
-        need confirmation for deploys and destructive actions."""
+        need confirmation for deploys and destructive actions. Providers: compose (this machine), ssh-vm,
+        k8s, knative, aws-ecs, azure-aca, gcp-cloudrun; each non-compose provider has an env_<x>_configure
+        tool."""
         with app.db.session() as s:
             return envs.create(
                 s,
@@ -116,6 +120,216 @@ def register(app: App) -> None:
                 except SDLCError as exc:
                     out["check"] = {"ok": False, "error": str(exc)}
             return out
+
+    async def _configure(
+        p: Any, e: Any, key: str, cfg: dict[str, Any], check: bool, s: Any
+    ) -> dict[str, Any]:
+        e.config = {**(e.config or {}), key: cfg}
+        s.flush()
+        out: dict[str, Any] = {"env": e.name, "provider": e.provider, key: cfg}
+        if check:
+            provider = providers.get(s, vault, app.workspace, app.runner, p, e)
+            try:
+                out["check"] = await provider.check()
+            except SDLCError as exc:
+                out["check"] = {"ok": False, "error": str(exc)}
+        out["url"] = e.url
+        return out
+
+    def _cloud_env(s: Any, project: str, env: str, provider: str) -> tuple[Any, Any]:
+        p = get_project(s, project)
+        e = envs.get_env(s, p, env)
+        if e.provider != provider:
+            raise SDLCError(f"{env} uses the {e.provider} provider; create it with provider='{provider}'")
+        return p, e
+
+    @ts.tool("environments", title="Configure Knative for an environment", idempotent=True)
+    async def env_knative_configure(
+        project: str,
+        env: str,
+        context: str = "docker-desktop",
+        namespace: str | None = None,
+        public_port: int | None = None,
+        storage: str = "1Gi",
+        expose: Literal["port-forward", "loadbalancer"] | None = None,
+        domain: str | None = None,
+        min_scale: int = 0,
+        max_scale: int = 3,
+        install: bool = False,
+        check: bool = True,
+        confirm_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Point a knative environment at a Kubernetes context running Knative Serving (the open-source
+        engine behind Google Cloud Run). Deploys create a PostgreSQL StatefulSet and a migration Job like
+        k8s, then Knative Services backend and frontend with named revisions; rollback moves the traffic
+        back to the previous revisions. min_scale 0 lets idle services scale to zero. On docker-desktop the
+        public URL is http://frontend.<namespace>.127.0.0.1.sslip.io:<public_port> through a managed
+        port-forward of the Kourier gateway. With install, first applies the official Knative Serving and
+        Kourier release manifests (pinned versions) to the cluster and configures them; that changes the
+        cluster and needs confirmation."""
+        from sdlc_forge.services import knative
+
+        with app.db.session() as s:
+            p, e = _cloud_env(s, project, env, "knative")
+            port = public_port or 8190 + max(0, e.promotion_order)
+            cfg = knative.validate(
+                context, namespace or f"{p.slug}-{env}", port, storage, expose, domain, min_scale, max_scale
+            )
+            installed: dict[str, Any] | None = None
+            if install:
+                gate = app.confirm_gate(
+                    "env_knative_install",
+                    {"project": project, "env": env, "context": context, "domain": domain},
+                    f"Install Knative Serving {knative.KNATIVE_SERVING_VERSION} and Kourier "
+                    f"{knative.KOURIER_VERSION} on Kubernetes context {context} from their GitHub release "
+                    "manifests, and set the cluster's Knative domain and settings.",
+                    confirm_token,
+                    plan={"manifests": list(knative.MANIFESTS)},
+                )
+                if gate is not None:
+                    return gate
+                e.config = {**(e.config or {}), "knative": cfg}
+                prov = knative.KnativeProvider(s, vault, app.workspace, app.runner, p, e)
+                installed = await prov.install(domain=domain)
+                if not installed["ok"]:
+                    return {"env": env, "install": installed}
+            out = await _configure(p, e, "knative", cfg, check, s)
+            return {**out, **({"install": installed} if installed else {})}
+
+    @ts.tool("environments", title="Configure AWS ECS for an environment", idempotent=True)
+    async def env_aws_ecs_configure(
+        project: str,
+        env: str,
+        region: str,
+        cluster: str,
+        subnets: list[str],
+        security_groups: list[str],
+        execution_role_arn: str,
+        task_role_arn: str,
+        db_host: str,
+        backup_bucket: str | None = None,
+        target_groups: dict[str, str] | None = None,
+        service_connect_namespace: str | None = None,
+        assign_public_ip: bool = False,
+        cpu: int = 256,
+        memory: int = 512,
+        desired_count: int = 1,
+        db_port: int = 5432,
+        check: bool = True,
+    ) -> dict[str, Any]:
+        """Point an aws-ecs environment at an ECS cluster (Fargate) through the aws CLI, which must be logged
+        in already (aws sso login); credentials are never stored here. db_host is your RDS PostgreSQL;
+        backup_bucket an S3 bucket the task role can write; target_groups optional ALB target group ARNs per
+        component ({"frontend": "arn:..."}), with the environment URL set to the load balancer. Service
+        Connect names the backend "backend" for the frontend's proxy. Verified against a stubbed CLI only
+        until you run it with a logged-in CLI."""
+        from sdlc_forge.services import aws_ecs
+
+        with app.db.session() as s:
+            p, e = _cloud_env(s, project, env, "aws-ecs")
+            cfg = aws_ecs.validate(
+                region=region,
+                cluster=cluster,
+                subnets=subnets,
+                security_groups=security_groups,
+                execution_role_arn=execution_role_arn,
+                task_role_arn=task_role_arn,
+                db_host=db_host,
+                backup_bucket=backup_bucket,
+                target_groups=target_groups,
+                service_connect_namespace=service_connect_namespace,
+                assign_public_ip=assign_public_ip,
+                cpu=cpu,
+                memory=memory,
+                desired_count=desired_count,
+                db_port=db_port,
+            )
+            return await _configure(p, e, "aws-ecs", cfg, check, s)
+
+    @ts.tool("environments", title="Configure Azure Container Apps for an environment", idempotent=True)
+    async def env_azure_aca_configure(
+        project: str,
+        env: str,
+        resource_group: str,
+        environment: str,
+        registry: str,
+        identity: str,
+        db_host: str,
+        backup_bucket: str | None = None,
+        subscription: str | None = None,
+        cpu: float = 0.5,
+        memory: str = "1Gi",
+        min_replicas: int = 1,
+        max_replicas: int = 3,
+        check: bool = True,
+    ) -> dict[str, Any]:
+        """Point an azure-aca environment at a Container Apps environment through the az CLI, which must be
+        logged in already (az login); credentials are never stored here. registry is the ACR name, identity
+        the resource id of a user-assigned identity with AcrPull (and blob access for backups), db_host
+        your Azure Database for PostgreSQL server, backup_bucket "<storage account>/<container>". Verified
+        against a stubbed CLI only until you run it with a logged-in CLI."""
+        from sdlc_forge.services import azure_aca
+
+        with app.db.session() as s:
+            p, e = _cloud_env(s, project, env, "azure-aca")
+            cfg = azure_aca.validate(
+                resource_group=resource_group,
+                environment=environment,
+                registry=registry,
+                identity=identity,
+                db_host=db_host,
+                backup_bucket=backup_bucket,
+                subscription=subscription,
+                cpu=cpu,
+                memory=memory,
+                min_replicas=min_replicas,
+                max_replicas=max_replicas,
+            )
+            return await _configure(p, e, "azure-aca", cfg, check, s)
+
+    @ts.tool("environments", title="Configure Google Cloud Run for an environment", idempotent=True)
+    async def env_gcp_cloudrun_configure(
+        project: str,
+        env: str,
+        project_id: str,
+        region: str,
+        db_host: str,
+        repository: str = "sdlc-forge",
+        backup_bucket: str | None = None,
+        service_account: str | None = None,
+        vpc_connector: str | None = None,
+        allow_unauthenticated: bool = True,
+        cpu: str = "1",
+        memory: str = "512Mi",
+        min_instances: int = 0,
+        max_instances: int = 3,
+        check: bool = True,
+    ) -> dict[str, Any]:
+        """Point a gcp-cloudrun environment at a Google Cloud project through the gcloud CLI, which must be
+        logged in already (gcloud auth login); credentials are never stored here. db_host is
+        /cloudsql/PROJECT:REGION:INSTANCE (Cloud SQL connector) or a private IP with vpc_connector;
+        backup_bucket a Cloud Storage bucket the service account can write. allow_unauthenticated makes
+        the services public (the frontend's proxy calls the backend without a token). Verified against a
+        stubbed CLI only until you run it with a logged-in CLI."""
+        from sdlc_forge.services import gcp_cloudrun
+
+        with app.db.session() as s:
+            p, e = _cloud_env(s, project, env, "gcp-cloudrun")
+            cfg = gcp_cloudrun.validate(
+                project_id=project_id,
+                region=region,
+                repository=repository,
+                db_host=db_host,
+                backup_bucket=backup_bucket,
+                service_account=service_account,
+                vpc_connector=vpc_connector,
+                allow_unauthenticated=allow_unauthenticated,
+                cpu=cpu,
+                memory=memory,
+                min_instances=min_instances,
+                max_instances=max_instances,
+            )
+            return await _configure(p, e, "gcp-cloudrun", cfg, check, s)
 
     @ts.tool("environments", title="List environments", read_only=True, idempotent=True)
     def env_list(project: str) -> list[dict[str, Any]]:
@@ -239,16 +453,19 @@ def register(app: App) -> None:
         with app.db.session() as s:
             p = get_project(s, project)
             e = envs.get_env(s, p, env)
-            if e.protected or remove_volumes:
+            # knative and Cloud Run have no stopped state: their services (and revisions) are deleted
+            deletes = e.provider in ("knative", "gcp-cloudrun")
+            if e.protected or remove_volumes or deletes:
                 gate = app.confirm_gate(
                     "env_down",
                     {"project": project, "env": env, "remove_volumes": remove_volumes},
-                    f"Stop {env}{' and DELETE its database volume' if remove_volumes else ''}.",
+                    f"Stop {env}{' and DELETE its database volume' if remove_volumes else ''}"
+                    f"{' (deletes its ' + e.provider + ' services and their revisions)' if deletes else ''}.",
                     confirm_token,
                 )
                 if gate is not None:
                     return gate
-            if not envs.env_file(app.workspace, p, env).is_file():
+            if e.provider in ("compose", "ssh-vm") and not envs.env_file(app.workspace, p, env).is_file():
                 # compose needs the variables to resolve the project, even to stop it
                 with contextlib.suppress(SDLCError):
                     envs.render(s, vault, app.workspace, p, env)
