@@ -435,7 +435,7 @@ spec:
       containers:
         - name: COMP
           image: "{{ .Values.COMP.image.repository }}:{{ .Values.COMP.image.tag | default .Chart.AppVersion }}"
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: {{ .Values.imagePullPolicy | default "IfNotPresent" }}
           ports: [{name: http, containerPort: PORT}]
           securityContext:
             allowPrivilegeEscalation: false
@@ -499,7 +499,7 @@ spec:
       containers:
         - name: migrate
           image: "{{ .Values.backend.image.repository }}:{{ .Values.backend.image.tag | default .Chart.AppVersion }}"
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: {{ .Values.imagePullPolicy | default "IfNotPresent" }}
           command: MIGRATE_COMMAND
           envFrom:
             {{- with .Values.existingConfigMap }}
@@ -611,6 +611,9 @@ def helm_generate(workspace: Workspace, project: Project, *, host: str) -> dict[
     base = f"deploy/helm/{project.slug}"
     values: dict[str, Any] = {
         "environment": "prod",
+        # Always on a local cluster that shares the Docker engine (a rebuilt tag must not run the node's
+        # cached copy); IfNotPresent with a registry and immutable version tags
+        "imagePullPolicy": "IfNotPresent",
         "existingSecret": f"{project.slug}-secrets",
         # optional ConfigMap with non-secret settings (the k8s provider's app-config)
         "existingConfigMap": "",

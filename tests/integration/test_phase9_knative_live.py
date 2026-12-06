@@ -13,6 +13,7 @@ instead of deleting its namespace.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -87,7 +88,7 @@ async def test_knative_deploy_rollback_backup_restore(app: App) -> None:
             rollback = next(d for d in history if d.get("rollback_of"))
             assert rollback["status"] == "healthy"
             health = await call(c, "env_health", project=slug, env="kn")
-            assert health["healthy"], health
+            assert health["healthy"], json.dumps(health, indent=1, default=str)[-5000:]
 
             backup = await call(c, "db_backup_env", project=slug, env="kn")
             assert backup["bytes"] > 0, backup

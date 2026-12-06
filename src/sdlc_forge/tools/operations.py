@@ -185,11 +185,16 @@ def register(app: App) -> None:
                 gate = app.confirm_gate(
                     "env_knative_install",
                     {"project": project, "env": env, "context": context, "domain": domain},
-                    f"Install Knative Serving {knative.KNATIVE_SERVING_VERSION} and Kourier "
-                    f"{knative.KOURIER_VERSION} on Kubernetes context {context} from their GitHub release "
-                    "manifests, and set the cluster's Knative domain and settings.",
+                    f"Install Knative Serving and Kourier on Kubernetes context {context} from their GitHub "
+                    f"release manifests (Serving {knative.KNATIVE_SERVING_VERSION} on Kubernetes 1.35+, "
+                    f"{knative.RELEASES[-1][1]} on 1.34), and set the cluster's Knative domain and settings.",
                     confirm_token,
-                    plan={"manifests": list(knative.MANIFESTS)},
+                    plan={
+                        "releases": [
+                            {"kubernetes_min": f"{m[0]}.{m[1]}", "manifests": list(knative.manifests(sv, kv))}
+                            for m, sv, kv in knative.RELEASES
+                        ]
+                    },
                 )
                 if gate is not None:
                     return gate
@@ -484,7 +489,7 @@ def register(app: App) -> None:
         with app.db.session() as s:
             p = get_project(s, project)
             provider = providers.get(s, vault, app.workspace, app.runner, p, envs.get_env(s, p, env))
-            return await envs.health(s, app.workspace, app.runner, p, env, services=await provider.status())
+            return await envs.health(s, app.workspace, app.runner, p, env, list_services=provider.status)
 
     @ts.tool("environments", title="Environment logs", read_only=True)
     async def env_logs(

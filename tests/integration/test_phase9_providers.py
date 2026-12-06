@@ -372,6 +372,11 @@ async def test_k8s_manifests_and_explicit_context(app: App, monkeypatch: pytest.
         ]
         pending = k8s.parse_pods("web-1|frontend|Pending|false|3|ImagePullBackOff|x\n")[0]
         assert pending["health"] == "ImagePullBackOff" and pending["restarts"] == 3
+        pods = k8s.parse_pods(
+            "old-1|backend|Running|false|0||x|2026-12-07T00:00:00Z|\n"  # being deleted: left out
+            "rev-1|backend|Running|true true|0||x||backend-v1\n"
+        )
+        assert [x["pod"] for x in pods] == ["rev-1"] and pods[0]["revision"] == "backend-v1"
         await prov.logs("backend", 5)
         assert all(a[:3] == ["kubectl", "--context", "docker-desktop"] for a in seen)
         e.config = {**e.config, "k8s": {**cfg, "context": "prod-cluster"}}

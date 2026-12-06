@@ -7,6 +7,7 @@ and the Prometheus configuration per provider. The live tests are in ``test_depl
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
@@ -490,3 +491,87 @@ async def test_managed_minio_of_another_data_directory_is_refused(app: App) -> N
             "started": False,
         }
         assert not any(c[:2] == ["docker", "run"] for c in ours.calls)
+
+
+def test_knative_release_follows_the_cluster_version() -> None:
+    """Knative refuses to start on a Kubernetes older than its minimum: install picks a release that runs."""
+    from sdlc_forge.core.errors import SDLCError
+    from sdlc_forge.services import knative
+
+    def version(minor: str) -> str:
+        return json.dumps({"serverVersion": {"major": "1", "minor": minor, "gitVersion": f"v1.{minor}.3"}})
+
+    assert knative.server_version(version("34+")) == (1, 34)
+    assert knative.release_for((1, 36)) == (knative.KNATIVE_SERVING_VERSION, knative.KOURIER_VERSION)
+    assert knative.release_for((1, 35)) == ("1.24.1", "1.24.2")
+    assert knative.release_for((1, 34)) == ("1.23.1", "1.23.2")  # Docker Desktop's kind cluster
+    with pytest.raises(SDLCError, match=r"1\.34 or newer"):
+        knative.release_for((1, 33))
+    with pytest.raises(SDLCError, match="Kubernetes version"):
+        knative.server_version("{}")
+    assert all(
+        "knative-v1.23.1/serving" in u or "v1.23.2/kourier" in u
+        for u in knative.manifests("1.23.1", "1.23.2")
+    )
+
+
+async def test_k8s_color_frontend_reaches_its_own_backend(app: App, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Blue-green on k8s: a backend-<color> Service, and "backend" mapped to it in that color's frontend pods
+    (the shared backend Service only exists once a color is live, and points at the live color)."""
+    async with Client(app.server) as c:
+        slug = (await call(c, "project_create", name="Kube Colors", init_git=False))["slug"]
+        await call(c, "env_create", project=slug, name="kube", provider="k8s")
+        await call(c, "env_k8s_configure", project=slug, env="kube", context="docker-desktop", check=False)
+    applied: list[dict[str, Any]] = []
+
+    async def kubectl(argv: list[str], **kw: Any) -> RunResult:
+        if "apply" in argv:
+            applied.extend(yaml.safe_load_all(kw["stdin"]))
+        out = "10.96.0.42" if "jsonpath={.spec.clusterIP}" in argv else ""
+        return RunResult(
+            run_id="x", argv=argv, cwd=".", exit_code=0, stdout=out, stderr="", duration_seconds=0.0
+        )
+
+    monkeypatch.setattr(app.runner, "run", kubectl)
+    svc = {
+        "kind": "Service",
+        "metadata": {"name": "backend", "labels": {}},
+        "spec": {"selector": {"app.kubernetes.io/component": "backend"}, "clusterIP": "10.0.0.1"},
+    }
+    front: dict[str, Any] = {"metadata": {"name": "frontend-green"}, "spec": {"template": {"spec": {}}}}
+    back: dict[str, Any] = {"metadata": {"name": "backend-green"}, "spec": {"template": {"spec": {}}}}
+    with app.db.session() as s:
+        p = get_project(s, slug)
+        prov = providers.get(s, app.vault, app.workspace, app.runner, p, envs.get_env(s, p, "kube"))
+        assert await k8s_rollouts.own_backend(prov, svc, "green", [back, front]) is None  # type: ignore[arg-type]
+    (made,) = applied
+    assert made["metadata"]["name"] == "backend-green" and "clusterIP" not in made["spec"]
+    assert made["spec"]["selector"] == {"app.kubernetes.io/component": "backend", k8s_rollouts.TRACK: "green"}
+    assert front["spec"]["template"]["spec"]["hostAliases"] == [
+        {"ip": "10.96.0.42", "hostnames": ["backend"]}
+    ]
+    assert "hostAliases" not in back["spec"]["template"]["spec"]
+    assert svc["metadata"]["name"] == "backend" and svc["spec"]["clusterIP"] == "10.0.0.1"  # not changed
+
+
+def test_local_images_are_always_pulled_on_docker_desktop() -> None:
+    """The kind node caches images by tag: a rebuilt local tag must not run the cached copy."""
+    from sdlc_forge.services import k8s
+
+    def docs() -> list[dict[str, Any]]:
+        pod = {
+            "containers": [{"image": "local/shop-backend:1.0.0"}, {"image": "postgres:17"}],
+            "initContainers": [{"image": "local/shop-backend:1.0.0"}],
+        }
+        return [
+            {"kind": "Deployment", "spec": {"template": {"spec": json.loads(json.dumps(pod))}}},
+            {"kind": "ConfigMap", "data": {}},
+        ]
+
+    desk = k8s.local_pulls(docs(), {"context": "docker-desktop"})
+    spec = desk[0]["spec"]["template"]["spec"]
+    assert [c.get("imagePullPolicy") for c in spec["containers"]] == ["Always", None]
+    assert spec["initContainers"][0]["imagePullPolicy"] == "Always"
+    remote = k8s.local_pulls(docs(), {"context": "prod-cluster"})[0]["spec"]["template"]["spec"]
+    assert remote["containers"][0]["imagePullPolicy"] == "IfNotPresent"
+    assert k8s.pull_policy({"context": "docker-desktop"}) == "Always"

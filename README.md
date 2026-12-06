@@ -543,10 +543,17 @@ against a fake provider.
 - **Secrets:** built from the vault and sent to kubectl on stdin. They never touch disk and never go in
   the ConfigMap (including `DATABASE_URL`, which embeds the password).
 - **Explicit context:** every call names the configured context, whatever kubectl's current context is.
+- **Local images on `docker-desktop`:** containers running locally built `local/...` images use
+  `imagePullPolicy: Always` (they come through Docker Desktop's mirror of the local engine), so a rebuilt tag
+  never runs the node's cached copy. Other clusters pull versioned tags from a registry with `IfNotPresent`.
+- **Blue-green colors:** each color gets a `backend-<color>` Service, and its frontend pods resolve `backend`
+  to it (`hostAliases`), so a new color's frontend starts and is checked against its own backend before
+  the shared `backend` and public Services switch to it, as on compose.
 
 **knative:**
 - **Install:** `env_knative_configure install=true` (needs confirmation) applies the official release
-  manifests of Knative Serving 1.24.1 and net-kourier 1.24.2 and sets the ingress class, the domain
+  manifests of Knative Serving and net-kourier (1.24.1/1.24.2 on Kubernetes 1.35+, 1.23.1/1.23.2 on 1.34:
+  the newest release the cluster can run; older clusters get a clear error) and sets the ingress class, the domain
   (`127.0.0.1.sslip.io` on local clusters: public wildcard DNS answering 127.0.0.1, Knative's own quick-start
   choice), emptyDir support and, on local clusters only, no tag-to-digest resolution for Docker Hub names
   (locally built `local/...` images are not in a registry). Idempotent.
@@ -554,6 +561,9 @@ against a fake provider.
   StatefulSet; the migration Job, which must finish first; then Knative Services `backend` and `frontend`
   with named revisions (`backend-v1-2-0-<fingerprint>`) and 100% of the traffic pinned to them.
   `min_scale=0` (default) lets idle services scale to zero.
+- **Health:** `env_health` makes its HTTP checks first (they wake services scaled to zero), then lists the
+  pods. Pods of revisions that take no traffic (a failed release that was rolled back) are left out, and a
+  pod still starting counts as healthy when Knative reports its revision Ready.
 - **Rollback is a traffic switch:** when the target version's revisions still exist and are ready, only the
   traffic moves; no pods are replaced and no migration runs.
 - **Frontend -> backend:** the generated nginx proxies to `http://backend:8000`; Knative routes by host

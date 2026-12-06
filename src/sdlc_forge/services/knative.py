@@ -31,14 +31,48 @@ import yaml
 from sdlc_forge.core.errors import SDLCError
 from sdlc_forge.services import cloud, containers, k8s
 
-KNATIVE_SERVING_VERSION = "1.24.1"
-KOURIER_VERSION = "1.24.2"
-_SERVING = f"https://github.com/knative/serving/releases/download/knative-v{KNATIVE_SERVING_VERSION}"
-MANIFESTS = (
-    f"{_SERVING}/serving-crds.yaml",
-    f"{_SERVING}/serving-core.yaml",
-    f"https://github.com/knative-extensions/net-kourier/releases/download/knative-v{KOURIER_VERSION}/kourier.yaml",
+# Pinned releases, newest first, with the oldest Kubernetes each supports (Knative's webhook and controllers
+# refuse to start on an older cluster). install() picks the newest one the cluster can run.
+RELEASES: tuple[tuple[tuple[int, int], str, str], ...] = (
+    ((1, 35), "1.24.1", "1.24.2"),
+    ((1, 34), "1.23.1", "1.23.2"),
 )
+KNATIVE_SERVING_VERSION, KOURIER_VERSION = RELEASES[0][1], RELEASES[0][2]
+
+
+def manifests(serving: str, kourier: str) -> tuple[str, ...]:
+    base = f"https://github.com/knative/serving/releases/download/knative-v{serving}"
+    return (
+        f"{base}/serving-crds.yaml",
+        f"{base}/serving-core.yaml",
+        f"https://github.com/knative-extensions/net-kourier/releases/download/knative-v{kourier}/kourier.yaml",
+    )
+
+
+MANIFESTS = manifests(KNATIVE_SERVING_VERSION, KOURIER_VERSION)
+
+
+def release_for(server: tuple[int, int]) -> tuple[str, str]:
+    """(Knative Serving, Kourier) versions for a cluster at Kubernetes ``server`` (major, minor)."""
+    for minimum, serving, kourier in RELEASES:
+        if server >= minimum:
+            return serving, kourier
+    oldest = RELEASES[-1][0]
+    raise SDLCError(
+        f"the cluster runs Kubernetes {server[0]}.{server[1]}; the pinned Knative releases need "
+        f"{oldest[0]}.{oldest[1]} or newer: upgrade the cluster (Docker Desktop: update Docker Desktop)"
+    )
+
+
+def server_version(version_json: str) -> tuple[int, int]:
+    """(major, minor) from ``kubectl version -o json``; minors such as "34+" are allowed."""
+    info = json.loads(version_json or "{}").get("serverVersion") or {}
+    try:
+        return int(re.sub(r"\D", "", str(info["major"]))), int(re.sub(r"\D", "", str(info["minor"])))
+    except (KeyError, ValueError) as exc:
+        raise SDLCError("could not read the cluster's Kubernetes version") from exc
+
+
 LOCAL_DOMAIN = "127.0.0.1.sslip.io"
 _DOMAIN = re.compile(r"^[a-z0-9]([a-z0-9.-]{0,200}[a-z0-9])?$")
 _BASE_KINDS = ("Namespace", "ConfigMap", "StatefulSet", "Job")
@@ -181,6 +215,46 @@ class KnativeProvider(k8s.K8sProvider):
     def cfg(self) -> dict[str, Any]:
         return knative_config(self.env)
 
+    async def status(self) -> list[dict[str, Any]]:
+        """The pods, without those of revisions that take no traffic: a failed revision that was rolled
+        back keeps a crash-looping pod until Knative's progress deadline retires it, and it serves nothing."""
+        pods = await super().status()
+        res = await self.kubectl(
+            "get",
+            "ksvc",
+            *self._ns(),
+            "-o",
+            r"jsonpath={range .items[*]}{range .status.traffic[*]}{.revisionName}={.percent}{'\n'}{end}{end}",
+            timeout=60,
+        )
+        serving = {
+            name
+            for name, _, pct in (line.partition("=") for line in res.stdout.splitlines() if res.ok)
+            if name and pct.strip() not in ("", "0")
+        }
+        if not serving:
+            return pods
+        pods = [x for x in pods if not x.get("revision") or x["revision"] in serving]
+        # Pods of a serving revision come and go (scale from and to zero): one still starting while
+        # Knative reports its revision Ready is normal, so the revision's readiness counts for it
+        rev = await self.kubectl(
+            "get",
+            "revisions",
+            *self._ns(),
+            "-o",
+            r"jsonpath={range .items[*]}{.metadata.name}="
+            r"{.status.conditions[?(@.type=='Ready')].status}{'\n'}{end}",
+            timeout=60,
+        )
+        ready = {
+            n for n, _, st in (ln.partition("=") for ln in rev.stdout.splitlines() if rev.ok) if st == "True"
+        }
+        for x in pods:
+            if x.get("revision") in ready and x["health"] == "starting":
+                x["health"] = "healthy"
+                x["note"] = "pod starting; its revision is Ready"
+        return pods
+
     async def installed(self) -> bool:
         res = await self.kubectl("get", "crd", "services.serving.knative.dev", "-o", "name", timeout=60)
         return res.ok and "services.serving.knative.dev" in res.stdout
@@ -195,9 +269,14 @@ class KnativeProvider(k8s.K8sProvider):
         return found[0] if found else "svc.cluster.local"
 
     async def install(self, *, domain: str | None = None) -> dict[str, Any]:
-        """Apply the pinned Knative Serving + Kourier release manifests and configure them. Idempotent."""
+        """Apply the pinned Knative Serving + Kourier release manifests (the newest release the cluster's
+        Kubernetes version supports) and configure them. Idempotent."""
         steps: list[dict[str, Any]] = []
-        for url in MANIFESTS:
+        res = await self.kubectl("version", "-o", "json", timeout=60)
+        if not res.ok:
+            return {"ok": False, "steps": steps, "output_tail": cloud.tail(res)}
+        serving, kourier = release_for(server_version(res.stdout))
+        for url in manifests(serving, kourier):
             res = await self.kubectl("apply", "-f", url, timeout=600, confirmed=True)
             steps.append({"apply": url.rsplit("/", 1)[1], "ok": res.ok})
             if not res.ok:
@@ -257,8 +336,8 @@ class KnativeProvider(k8s.K8sProvider):
                 return {"ok": False, "steps": steps, "output_tail": cloud.tail(res)}
         return {
             "ok": True,
-            "knative_serving": KNATIVE_SERVING_VERSION,
-            "kourier": KOURIER_VERSION,
+            "knative_serving": serving,
+            "kourier": kourier,
             "domain": await self.cluster_domain(),
             "steps": steps,
         }
@@ -394,6 +473,7 @@ class KnativeProvider(k8s.K8sProvider):
             )
             for comp, rev in revisions.items()
         ]
+        k8s.local_pulls(services, self.cfg)
         out_dir = self.workspace.project_path(self.project.slug, f"deploy/knative/{self.env.name}")
         out_dir.mkdir(parents=True, exist_ok=True)
         manifest = out_dir / "manifests.yaml"

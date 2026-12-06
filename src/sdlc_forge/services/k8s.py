@@ -103,6 +103,26 @@ def _job_name(version: str) -> str:
     return f"migrate-{re.sub(r'[^a-z0-9]+', '-', version.lower()).strip('-')}-{int(time.time()) % 100000}"
 
 
+def pull_policy(cfg: dict[str, Any]) -> str:
+    """Docker Desktop's cluster pulls locally built images through its mirror of the local engine: Always,
+    so a rebuilt tag (the same version built again, or another project's) never runs the node's cached
+    copy. Other clusters pull versioned tags from a registry: IfNotPresent."""
+    return "Always" if cfg.get("context") == "docker-desktop" else "IfNotPresent"
+
+
+def local_pulls(docs: list[dict[str, Any]], cfg: dict[str, Any]) -> list[dict[str, Any]]:
+    """Set the pull policy of every container running a locally built image (``local/...``)."""
+    policy = pull_policy(cfg)
+    for doc in docs:
+        spec = ((doc.get("spec") or {}).get("template") or {}).get("spec") or {}
+        if doc.get("kind") == "CronJob":
+            spec = doc["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+        for c in [*spec.get("containers", []), *spec.get("initContainers", [])]:
+            if str(c.get("image", "")).startswith("local/"):
+                c["imagePullPolicy"] = policy
+    return docs
+
+
 def manifests(
     project: Any, env: Any, cfg: dict[str, Any], version: str, values: dict[str, str], job: str
 ) -> list[dict[str, Any]]:
@@ -284,7 +304,7 @@ def manifests(
             },
         }
     )
-    return docs
+    return local_pulls(docs, cfg)
 
 
 def _deployment(
@@ -593,7 +613,8 @@ class K8sProvider(Provider):
     _PODS = (
         r"{range .items[*]}{.metadata.name}|{.metadata.labels.app\.kubernetes\.io/component}|{.status.phase}|"
         r"{.status.containerStatuses[*].ready}|{.status.containerStatuses[*].restartCount}|"
-        r"{.status.containerStatuses[*].state.waiting.reason}|{.status.containerStatuses[0].image}{'\n'}{end}"
+        r"{.status.containerStatuses[*].state.waiting.reason}|{.status.containerStatuses[0].image}|"
+        r"{.metadata.deletionTimestamp}|{.metadata.labels.serving\.knative\.dev/revision}{'\n'}{end}"
     )
 
     async def status(self) -> list[dict[str, Any]]:
@@ -708,9 +729,12 @@ def parse_pods(text: str) -> list[dict[str, Any]]:
     out = []
     for line in text.splitlines():
         parts = line.split("|")
-        if len(parts) != 7 or not parts[0]:
+        if len(parts) not in (7, 9) or not parts[0]:
             continue
-        name, component, phase, ready, restarts, waiting, image = parts
+        deleting, revision = parts[7:9] if len(parts) == 9 else ("", "")
+        if deleting:
+            continue  # shutting down (a finished rollout, a scale-down): not part of the running set
+        name, component, phase, ready, restarts, waiting, image = parts[:7]
         phase = phase.lower()
         readies = ready.split()
         is_ready = bool(readies) and all(r == "true" for r in readies)
@@ -726,6 +750,7 @@ def parse_pods(text: str) -> list[dict[str, Any]]:
                 "exit_code": 0 if phase == "succeeded" else (1 if phase == "failed" else None),
                 "image": image or None,
                 "restarts": sum(int(x) for x in restarts.split() if x.isdigit()),
+                **({"revision": revision} if revision else {}),
             }
         )
     return out

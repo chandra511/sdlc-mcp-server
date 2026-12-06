@@ -405,7 +405,9 @@ async def test_knative_manifests_and_traffic_switch(app: App, monkeypatch: pytes
         )
         gate = await call(c, "env_knative_configure", project=slug, env="kn", install=True, check=False)
         assert gate["status"] == "confirmation_required"
-        assert all(u.startswith("https://github.com/knative") for u in gate["plan"]["manifests"])
+        releases = gate["plan"]["releases"]
+        assert [r["kubernetes_min"] for r in releases] == ["1.35", "1.34"]  # one release per cluster range
+        assert all(u.startswith("https://github.com/knative") for r in releases for u in r["manifests"])
         out = await call(c, "env_knative_configure", project=slug, env="kn", public_port=8199, check=False)
         assert out["knative"]["expose"] == "port-forward" and out["knative"]["min_scale"] == 0
     monkeypatch.setattr(containers, "surfaces", lambda p: ["backend", "frontend"])

@@ -275,7 +275,12 @@ async def bluegreen_up(p: K8sProvider, version: str) -> dict[str, Any]:
         return failed
     names = [f"{c}-{idle}" for c in comps(p)]
     reps = int(p.cfg["replicas"])
-    failed = await apply(p, [tracked(deployments[c], idle, reps) for c in comps(p)], f"the {idle} color")
+    colored = [tracked(deployments[c], idle, reps) for c in comps(p)]
+    if "frontend" in comps(p) and "backend" in services:
+        failed = await own_backend(p, services["backend"], idle, colored)
+        if failed:
+            return failed
+    failed = await apply(p, colored, f"the {idle} color")
     failed = failed or await rollout(p, names)
     checks = {"ok": False} if failed else await probe(p, idle)
     if failed or not checks["ok"]:
@@ -296,6 +301,35 @@ async def bluegreen_up(p: K8sProvider, version: str) -> dict[str, Any]:
     # Deployments of other layouts (rolling, canary) are replaced by the colors now
     await delete_deployments(p, [n for n in have if n in (*comps(p), *_tracks(p, ("stable", "canary")))])
     return await finish(p, {"bluegreen": {**st, "switched": f"{live or '-'} -> {idle}", "kept": live}})
+
+
+async def own_backend(
+    p: K8sProvider, backend_svc: dict[str, Any], color: str, colored: list[dict[str, Any]]
+) -> dict[str, Any] | None:
+    """A color's frontend talks to the same color's backend, before and after the switch (as on compose):
+    a ``backend-<color>`` Service, and the name ``backend`` mapped to its cluster IP in the color's
+    frontend pods (the frontend images call http://backend:8000, and the shared ``backend`` Service only
+    exists, pointing at the live color, once a color has passed its checks)."""
+    svc = selecting(backend_svc, color)
+    svc["metadata"] = {**svc["metadata"], "name": f"backend-{color}"}
+    svc["spec"].pop("clusterIP", None)
+    failed = await apply(p, [svc], f"the {color} backend service")
+    if failed:
+        return failed
+    res = await p.kubectl(
+        "get", "service", *p._ns(), f"backend-{color}", "-o", "jsonpath={.spec.clusterIP}", timeout=60
+    )
+    ip = res.stdout.strip() if res.ok else ""
+    if not ip:
+        return {"healthy": False, "reason": f"the {color} backend service has no cluster IP", **_brief(res)}
+    for dep in colored:
+        if dep["metadata"]["name"] == f"frontend-{color}":
+            dep["spec"]["template"]["spec"]["hostAliases"] = [{"ip": ip, "hostnames": ["backend"]}]
+    return None
+
+
+def _brief(res: Any) -> dict[str, Any]:
+    return {} if res.ok else {"output_tail": _tail(res)}
 
 
 def _tracks(p: K8sProvider, tracks: tuple[str, ...]) -> list[str]:
@@ -480,11 +514,14 @@ async def helm_major(p: K8sProvider) -> int:
 
 
 def chart_values(p: K8sProvider, version: str) -> dict[str, Any]:
+    from sdlc_forge.services import k8s
+
     registry = ((p.env.config or {}).get("values") or {}).get("REGISTRY") or "local"
     reps = int(p.cfg["replicas"])
     entry = "frontend" if "frontend" in comps(p) else "backend"
     out: dict[str, Any] = {
         "environment": p.env.name,
+        "imagePullPolicy": k8s.pull_policy(p.cfg),
         "existingSecret": "app-secrets",
         "existingConfigMap": "app-config",
         "backend": {

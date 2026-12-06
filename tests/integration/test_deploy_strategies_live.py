@@ -58,10 +58,12 @@ async def _app_project(c: Client) -> str:
     return str(slug)
 
 
-def _why(result: dict[str, Any]) -> list[dict[str, Any]]:
-    """The deployment's steps without log tails, for assertion messages."""
+def _why(result: dict[str, Any]) -> str:
+    """The deployment's steps without log tails, as JSON text for assertion messages (a text message is
+    printed whole, a dict is cut short)."""
     steps = (result.get("deployment") or {}).get("steps") or []
-    return [{k: v for k, v in st.items() if k not in ("logs", "log")} for st in steps] or [result]
+    brief = [{k: v for k, v in st.items() if k not in ("logs", "log")} for st in steps] or [result]
+    return json.dumps(brief, indent=1, default=str)[-6000:]
 
 
 def _get(url: str) -> tuple[int, dict[str, str]]:

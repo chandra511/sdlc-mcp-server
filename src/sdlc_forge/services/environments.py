@@ -8,6 +8,7 @@ import contextlib
 import json
 import re
 import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -459,20 +460,25 @@ async def health(
     project: Project,
     env_name: str,
     services: list[dict[str, Any]] | None = None,
+    list_services: Callable[[], Awaitable[list[dict[str, Any]]]] | None = None,
 ) -> dict[str, Any]:
+    """``list_services`` (a provider's status) lists the containers after the HTTP checks (default: compose
+    ps)."""
     from sdlc_forge.services import testing as tst
 
     env = get_env(s, project, env_name)
-    if services is None:
-        services = await ps(runner, workspace, project, env_name)
     checks: dict[str, Any] = {}
+    # HTTP first, then the containers: a request wakes a service scaled to zero (Knative min_scale 0), so
+    # listing the pods first would catch it starting
     if env.url:
         for path in ("/healthz", "/readyz"):
             try:
-                status, _, body = tst._get(env.url.rstrip("/") + path, timeout=5)
+                status, _, body = await asyncio.to_thread(tst._get, env.url.rstrip("/") + path, timeout=30)
                 checks[path] = {"status": status, "body": body[:200].decode("utf-8", "replace")}
             except OSError as exc:
                 checks[path] = {"error": str(exc)[:200]}
+    if services is None:
+        services = await list_services() if list_services else await ps(runner, workspace, project, env_name)
     healthy = (
         bool(services)
         and all(
