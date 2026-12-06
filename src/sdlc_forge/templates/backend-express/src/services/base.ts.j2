@@ -121,6 +121,18 @@ export class CrudService {
         r[field] = pairs.filter((p) => String(p[link.left]) === String(r.id)).map((p) => p[link.right]);
       }
     }
+    for (const [field, link] of Object.entries(this.meta.backlinks ?? {})) {
+      const q = this.k(link.table)
+        .join(link.source, `${link.source}.id`, `${link.table}.${link.right}`)
+        .whereIn(`${link.table}.${link.left}`, ids.length ? ids : [null]);
+      if (link.softDelete) q.whereNull(`${link.source}.deleted_at`);
+      const pairs = (await q
+        .orderBy(`${link.table}.${link.right}`)
+        .select(`${link.table}.${link.left} as here`, `${link.table}.${link.right} as there`)) as Row[];
+      for (const r of out) {
+        r[field] = pairs.filter((p) => String(p.here) === String(r.id)).map((p) => p.there);
+      }
+    }
     return out;
   }
 

@@ -122,7 +122,7 @@ class ComposeProvider(Provider):
 
     name = "compose"
     features = frozenset({"sidecars", "dast"})
-    strategies = ("recreate", "blue-green")
+    strategies: tuple[str, ...] = ("recreate", "blue-green", "canary")
 
     async def compose(self, *args: str, timeout: float = 900, confirmed: bool = False) -> Any:
         return await envs.compose(
@@ -157,6 +157,8 @@ class ComposeProvider(Provider):
         envs.render(self.s, self.vault, self.workspace, self.project, self.env.name, image_tag=version)
 
     async def up(self, version: str) -> dict[str, Any]:
+        if bluegreen.is_canary(self.env):
+            return await bluegreen.canary_up(self, version)
         if bluegreen.enabled(self.env):
             return await bluegreen.up(self, version)
         await self._render(version)
@@ -168,6 +170,16 @@ class ComposeProvider(Provider):
                 "output_tail": (res.stdout + res.stderr).strip().splitlines()[-15:],
             }
         return await envs.wait_healthy(self.runner, self.workspace, self.project, self.env.name)
+
+    async def finalize(self, version: str) -> dict[str, Any]:
+        if bluegreen.is_canary(self.env):
+            return await bluegreen.canary_finalize(self, version)
+        return await super().finalize(version)
+
+    async def revert(self, version: str) -> dict[str, Any]:
+        if bluegreen.is_canary(self.env):
+            return await bluegreen.canary_abort(self, version)
+        return await super().revert(version)  # blue-green: switches back to the color still running it
 
     async def status(self) -> list[dict[str, Any]]:
         return await envs.ps(self.runner, self.workspace, self.project, self.env.name)

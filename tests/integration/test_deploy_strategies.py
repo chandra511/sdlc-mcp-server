@@ -100,7 +100,7 @@ async def test_bluegreen_compose_document(app: App) -> None:
         env.provider = "compose"
         prov = providers.get(s, app.vault, app.workspace, app.runner, p, env)
         assert prov.effective_strategy("blue-green") == "blue-green"
-        assert prov.effective_strategy("canary") == "recreate"
+        assert prov.effective_strategy("canary") == "canary"  # the idle color takes a share first
 
 
 class FinalizingProvider(FakeProvider):
@@ -455,3 +455,38 @@ async def test_monitoring_for_k8s_and_ssh(app: App) -> None:
 
 def test_chart_helpers_are_exported() -> None:
     assert "HELM_EXTRA_SERVICES" in dir(containers)
+
+
+async def test_managed_minio_of_another_data_directory_is_refused(app: App) -> None:
+    """A sdlc-forge-minio container with other root credentials is reported, not silently unreachable."""
+    from sdlc_forge.core.errors import SDLCError
+
+    user, _ = offsite.minio_credentials(app.vault)
+
+    class Docker:
+        def __init__(self, root_user: str) -> None:
+            self.root_user = root_user
+            self.calls: list[list[str]] = []
+
+        async def run(self, argv: list[str], **_: Any) -> RunResult:
+            self.calls.append(argv)
+            out = (
+                "true\n" if "{{.State.Running}}" in argv else f"PATH=/bin\nMINIO_ROOT_USER={self.root_user}\n"
+            )
+            return RunResult(
+                run_id="x", argv=argv, cwd=".", exit_code=0, stdout=out, stderr="", duration_seconds=0.0
+            )
+
+    async with Client(app.server) as c:
+        slug = (await call(c, "project_create", name="Minio Owner", init_git=False))["slug"]
+    with app.db.session() as s:
+        p = get_project(s, slug)
+        theirs = Docker("forgesomeoneelse")
+        with pytest.raises(SDLCError, match="another SDLC Forge data directory"):
+            await offsite.ensure_minio(app.vault, app.workspace, theirs, p)  # type: ignore[arg-type]
+        ours = Docker(user)
+        assert await offsite.ensure_minio(app.vault, app.workspace, ours, p) == {  # type: ignore[arg-type]
+            "server": offsite.MINIO_NAME,
+            "started": False,
+        }
+        assert not any(c[:2] == ["docker", "run"] for c in ours.calls)

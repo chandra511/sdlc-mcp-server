@@ -153,6 +153,21 @@ def build_model(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
         if target == ent.name:
             args.append("symmetrical=False")
         lines.append(f"    {r['name']} = models.ManyToManyField({', '.join(args)})")
+    for inv in datamodel.m2m_inverse(ent, by_name):  # read-only here: the links are set on the source
+        src = by_name[inv["source"]]
+        id_t = "uuid.UUID" if src.id_type == "uuid" else "int"
+        uses_uuid = uses_uuid or src.id_type == "uuid"
+        alive = ".filter(deleted_at__isnull=True)" if inv["soft_delete"] else ""
+        lines += [
+            "",
+            "    @property",
+            f"    def {inv['ids_field']}(self) -> list[{id_t}]:",
+            f'        """Ids of the {src.name} records linking to this one (read-only here)."""',
+            f"        from app.models.{cg.module_name(src)} import {src.name}",
+            "",
+            f"        rows = {src.name}.objects.filter({inv['relation']['name']}=self){alive}",
+            '        return list(rows.order_by("pk").values_list("pk", flat=True))',
+        ]
     meta = ["", "    class Meta:", f"        db_table = {ent.table_name!r}"]
     indexes, constraints = [], []
     for i in ent.indexes:
@@ -295,6 +310,17 @@ def build_serializers(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
         create.append(f"    {field} = serializers.ListField(child={child}, required=False, {help_text})")
         update.append(f"    {field} = serializers.ListField(child={child}, required=False, {help_text})")
         read.append(f"    {field} = LinkedIds(child={read_child}, source={r['name']!r}, {help_text})")
+    for inv in datamodel.m2m_inverse(ent, by_name):
+        child = (
+            "serializers.UUIDField()"
+            if by_name[inv["source"]].id_type == "uuid"
+            else "serializers.IntegerField()"
+        )
+        text = f"Ids of the {inv['source']} records linking to this one (set on {inv['source']})"
+        help_text = f"help_text={text!r}"
+        read.append(
+            f"    {inv['ids_field']} = serializers.ListField(child={child}, read_only=True, {help_text})"
+        )
     if has_password:
         create.append(
             "    password = serializers.CharField(min_length=8, max_length=128, trim_whitespace=False, "

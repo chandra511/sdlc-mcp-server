@@ -175,7 +175,7 @@ Naming: `<domain>_<verb>`. Every tool has typed Pydantic input/output, supports 
 - `estimate_assist(story)` returns heuristics and historical velocity (the AI client makes the final call).
 - `risk_add / list / update`
 - `roadmap_generate(project)` builds a milestone timeline as Markdown + Mermaid gantt.
-- `tracker_sync(provider=github|jira)` is an optional two-way sync with an external tracker. *(Built in Phase 9 as the `tracker` toolset: `tracker_link`, `tracker_push`, `tracker_pull`, `tracker_status`, `tracker_comments`; GitHub Issues via `gh`, Jira adapter still open.)*
+- `tracker_sync(provider=github|jira)` is an optional two-way sync with an external tracker. *(Built in Phase 9 as the `tracker` toolset: `tracker_link`, `tracker_push`, `tracker_pull`, `tracker_status`, `tracker_comments`; GitHub Issues via `gh` and a self-hosted Gitea via its REST API; Gitea was chosen over Jira because it is open source and needs no account.)*
 
 ### 6.4 Architecture & design (`architecture`)
 - `adr_create(title, context, decision, consequences)`, `adr_list`, `adr_supersede`, which write `docs/adr/NNNN-*.md`.
@@ -239,7 +239,7 @@ Naming: `<domain>_<verb>`. Every tool has typed Pydantic input/output, supports 
 
 ### 6.10 Security (`security`) — DevSecOps
 - `threat_model(project)` runs STRIDE over components/endpoints and returns a threat list linked to Risk rows.
-- `sast_scan()` ⚙ runs bandit + semgrep (when installed) and eslint-security.
+- `sast_scan()` ⚙ runs the backend pack's SAST tool (bandit, or eslint-plugin-security for Node) and eslint-plugin-security over the frontend (`eslint.security.mjs`).
 - `dependency_audit()` ⚙ runs pip-audit + npm audit, normalized with CVE/severity.
 - `secret_scan()` ⚙ runs gitleaks over the repo and history.
 - `container_scan(image)` ⚙ runs trivy.
@@ -287,7 +287,7 @@ Naming: `<domain>_<verb>`. Every tool has typed Pydantic input/output, supports 
 - `promote(from_env, to_env)` ⚠ promotes the exact same artifact digest (build once, deploy many).
 - `rollback(env, to_deployment?)` ⚠ ⚙ (the DB rollback policy is explicit, because a schema downgrade is not automatic)
 - Providers: `compose` (fully working locally), `ssh-vm` (compose over SSH), `k8s` (kubectl/helm), and `aws-ecs` / `azure-aca` / `gcp-cloudrun` (through their CLIs, once credentials exist).
-- Strategies *(built in Phase 9)*: blue-green on compose/ssh-vm (nginx edge proxy, two colors, the old color kept for an instant rollback) and on k8s (two Deployments, Service selector switch); canary on k8s (replica-weighted, promoted after a pod-level 5xx/restart analysis, otherwise aborted); `env_k8s_configure renderer=helm` deploys the generated chart with `helm upgrade --install` and rolls back with `helm rollback`.
+- Strategies *(built in Phase 9)*: blue-green on compose/ssh-vm (nginx edge proxy, two colors, the old color kept for an instant rollback) and on k8s (two Deployments, Service selector switch); canary on k8s (replica-weighted, promoted after a pod-level 5xx/restart analysis, otherwise aborted) and on compose/ssh-vm (the idle color takes a share of the traffic at the edge, judged by its own metrics); `env_k8s_configure renderer=helm` deploys the generated chart with `helm upgrade --install` and rolls back with `helm rollback`.
 
 ### 6.16 Release management (`release`)
 - `version_bump(kind=major|minor|patch|auto)` works out the next version from Conventional Commits and updates `pyproject.toml`, `package.json`, and `VERSION`.
@@ -307,7 +307,7 @@ Naming: `<domain>_<verb>`. Every tool has typed Pydantic input/output, supports 
 - `slo_define(service, objective, window)` / `slo_report`
 - `incident_open / update / resolve`, `postmortem_generate(incident)` (blameless template)
 - `backup_schedule(env, cron)` writes a backup job manifest. `dr_drill(env)` ⚙ restores the latest backup into a scratch environment and verifies it.
-- *(Phase 9)* Off-site copies to any S3-compatible target (`offsite_configure`, default a managed MinIO, rclone client, retention by age; `dr_drill source=offsite`), blackbox uptime probes of every environment with an alert and dashboard panels, and the monitoring stack next to ssh-vm (remote compose + ssh tunnel) and k8s (in-namespace Deployments + port-forwards) environments.
+- *(Phase 9)* Off-site copies to any S3-compatible target (`offsite_configure`, default a managed MinIO, rclone client, retention by age; `dr_drill source=offsite`), blackbox uptime probes of every environment with an alert and dashboard panels, and the monitoring stack next to ssh-vm (remote compose + ssh tunnel) and k8s (in-namespace Deployments + port-forwards) environments; scheduled backups on ssh-vm (a sidecar on the host) and k8s/knative (a CronJob to a PVC).
 - `dependency_update_check()` ⚙ lists outdated packages and generates a Renovate/Dependabot config.
 - `maintenance_report(project)` combines tech debt, outdated deps, open defects, and SLO burn.
 
@@ -451,7 +451,7 @@ Each phase ends with a demo-able result and its own tests. Estimates assume one 
 | **6. VCS + CI/CD + containers** (4 days) | §6.11–6.13, GitHub Actions + GitLab templates, local pipeline runner, Dockerfiles, compose | `ci_run_local` executes the whole pipeline locally; generated workflow passes actionlint; images build with recorded digests |
 | **7. Environments, deploy, release** (5 days) | §6.14–6.16, compose provider (staging + prod-like on one host, isolated), secrets vault, blue-green for compose via the reverse proxy, auto-rollback, SemVer/changelog, release flow | `deploy staging` → smoke → `promote prod` with confirmation; a broken build auto-rolls back; `release_publish v1.0.0` produces tag + notes + artifacts |
 | **8. Ops, docs, handover, governance** (3–4 days) | §6.17–6.20, observability stack, runbook/user manual generation, handover bundle, compliance checklist | Handover package generated for the sample app; Grafana dashboard shows live RED metrics |
-| **9. Hardening & extras** (ongoing) | HTTP transport auth, k8s/helm provider, knative provider (done), cloud providers (aws-ecs, azure-aca, gcp-cloudrun: done, verified against stubbed CLIs; live once a CLI is logged in), Jira/GitHub tracker sync, more stack packs (Django + DRF and Node/Express + TypeScript done via the `BackendPack` interface; Next.js done via the `FrontendPack` interface), performance tuning of tool count | Provider contract tests; documentation for extension authors (started: `docs/stack-packs.md`) |
+| **9. Hardening & extras** (done) | HTTP transport auth, k8s/helm provider, knative provider, cloud providers (aws-ecs, azure-aca, gcp-cloudrun: verified against stubbed CLIs; live once a CLI is logged in), GitHub Issues and Gitea tracker sync (Gitea instead of Jira), more stack packs (Django + DRF and Node/Express + TypeScript via the `BackendPack` interface; Next.js via the `FrontendPack` interface), tool count managed with stage profiles (`@plan`, `@build`, `@operate`) | Provider contract tests; documentation for extension authors (`docs/extending.md`, `docs/stack-packs.md`) |
 
 **Total for a complete, working v1.0 (phases 0–8):** about 6–7 weeks of focused work. A usable MVP (phases 0, 1, 3, 6 partial, 7 compose-only) can be reached in about 2.5 weeks.
 

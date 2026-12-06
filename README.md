@@ -4,9 +4,10 @@ An MCP server that runs the software delivery lifecycle (requirements, design, b
 database, testing, security, CI/CD, environments, deployment, release and handover) as tools an AI
 client can call. See [PLAN.md](PLAN.md) for the full design and roadmap.
 
-**Status: Phases 0-8 done, Phase 9 (hardening) in progress** (226 tools across 21 toolsets): a project
-can go from inception to the maintenance phase with every gate checked against recorded evidence. Still
-open from Phase 9: tracker sync and more stack packs. Deploy providers: compose, ssh-vm, k8s, knative,
+**Status: Phases 0-9 done** (238 tools across 22 toolsets, loadable by stage with the `@plan`, `@build`,
+`@operate` and `@all` profiles): a project can go from inception to the maintenance phase with every gate
+checked against recorded evidence. The git remote, issue tracker, CI and image registry can be a self-hosted
+Gitea (verified live). Deploy providers: compose, ssh-vm, k8s, knative,
 aws-ecs, azure-aca and gcp-cloudrun (the cloud ones verified against stubbed CLIs). Backends come from stack
 packs: FastAPI (default), Django + DRF, or Express + TypeScript; frontends from frontend packs: React + Vite
 (default) or Next.js ([docs/stack-packs.md](docs/stack-packs.md)).
@@ -123,7 +124,9 @@ and passes its own 49 tests with 95% coverage. Its live OpenAPI matches the desi
   restore). The generated test suite itself uses SQLite.
 - **Ownership:** only one owner per record (a reference to `User`). Team or tenant ownership, and records
   shared with other users, are up to you (override `ownership()` in the service).
-- **Many-to-many links:** only the side that declares the relation exposes the ids.
+- **Many-to-many links:** the side that declares the relation reads and writes the ids (`product_ids`); the
+  other side shows them read-only (`Product.tag_ids`, named by `back_populates`). That inverse list is left
+  out when the linking records belong to users, because it would show other users' record ids.
 - **Redis:** the generated compose file and Helm chart don't start Redis; point `REDIS_URL` at your own.
 
 ## What Phase 4 provides (frontend)
@@ -167,8 +170,8 @@ checked by hand in a browser: registration, creating an order, and role-hidden a
 with `SDLC_SLOW_TESTS=1 pytest -k frontend_works_end_to_end` (about 90 seconds).
 
 **Not yet:**
-- Detail pages show related records by id, not by name.
-- Detail pages show many-to-many links as ids, and the multi-select offers only the first 200 records.
+- The many-to-many multi-select offers the first 200 records (links to later ones stay selected). Detail
+  pages show related records by name, looked up by id (records the user may not read stay `#id`).
 - Only the default role is exercised end to end.
 
 ## What Phase 5 provides (quality, testing, security)
@@ -181,7 +184,7 @@ fingerprint: new problems are added and ones that are gone are marked fixed.
 |---|---|
 | `quality` | `quality_lint` (ruff, ESLint), `quality_format`, `quality_typecheck` (mypy, tsc), `quality_complexity`, `code_review` (git diff + open findings + checklist), `precommit_install`, `standards_get`, `findings_list`, `finding_triage` |
 | `testing` | `test_run` (pytest with coverage, Vitest, Playwright), `test_report` (trend, pass rate, flaky candidates), `smoke_test`, `perf_test` (built-in async load test: rps, p50/p95/p99, error rate), `defect_create/update/list`, `defect_from_test_failure`, `test_plan_generate`, `test_cases_from_story`, `uat_checklist` |
-| `security` | `sast_scan` (bandit), `dependency_audit` (pip-audit, npm audit), `secret_scan` (built in; matched values are never returned), `sbom_generate` (CycloneDX 1.5), `security_headers_check`, `container_scan` (trivy when installed), plus the Phase 2 threat-model tools |
+| `security` | `sast_scan` (bandit or ESLint with eslint-plugin-security for the backend; ESLint with eslint-plugin-security plus XSS-sink rules over the frontend, `frontend/eslint.security.mjs`), `dependency_audit` (pip-audit, npm audit), `secret_scan` (built in; matched values are never returned), `sbom_generate` (CycloneDX 1.5), `security_headers_check`, `container_scan` (trivy when installed), plus the Phase 2 threat-model tools |
 
 **Gates now automated:**
 - **implementation -> testing:**
@@ -209,8 +212,10 @@ Accepting a risk or marking a false positive (`finding_triage`) needs a written 
 
 **Not yet:**
 - **DAST:** added in Phase 9 (`dast_scan`).
-- **Frontend SAST:** the frontend has ESLint and a strict CSP, but no dedicated security plugin.
-- **Container scanning:** needs trivy installed.
+- **Frontend SAST (done):** `sast_scan` also scans the frontend with eslint-plugin-security and rules
+  against `dangerouslySetInnerHTML`, `innerHTML`, `insertAdjacentHTML`, `document.write` and `eval`.
+- **Container scanning:** uses an installed trivy, or else runs the same pinned trivy image as the CI
+  pipelines through Docker.
 - **Load testing:** the load test runs from one machine. Use it against staging for realistic numbers.
 
 ## What Phase 6 provides (version control, CI/CD, containers)
@@ -325,8 +330,8 @@ backup to restore if the schema changed.
   Docker required).
 
 **Not yet:**
-- **Deploy strategies:** blue-green (compose, ssh-vm, k8s), canary (k8s) and Helm deploys were added in
-  Phase 9 (see Deploy strategies). Canary on compose/ssh-vm isn't built: they fall back to recreate.
+- **Deploy strategies:** blue-green and canary (compose, ssh-vm, k8s) and Helm deploys were added in
+  Phase 9 (see Deploy strategies).
 - **Other providers:** `ssh-vm`, `k8s`, `knative`, `aws-ecs`, `azure-aca` and `gcp-cloudrun` were added in
   Phase 9 (see Deploy providers). The three cloud providers are implemented and verified against stubbed
   CLIs only; they go live once you log the CLI in.
@@ -356,8 +361,18 @@ backup to restore if the schema changed.
 a root cause and actions. `postmortem_generate` writes a blameless postmortem.
 
 **Backups and disaster recovery:**
-- **Scheduled backups:** `backup_schedule` adds a sidecar that runs `pg_dump` every N hours into
-  `.sdlc/backups/` and prunes old dumps.
+- **Scheduled backups:** `backup_schedule` runs `pg_dump` every N hours and prunes old dumps; `backup_up`
+  starts it with a first dump straight away.
+  - **compose:** a sidecar writing into `.sdlc/backups/`.
+  - **ssh-vm:** the same sidecar on the host, joined to the app network; dumps stay in the environment's
+    remote folder (`backups/`).
+  - **k8s and knative:** a hardened CronJob writing to the PersistentVolumeClaim `db-backups`. A failed dump
+    fails the Job. `interval_hours` divides 24 or is whole days.
+  - **Off-site:** with `offsite_configure`, new dumps are also copied to the bucket wherever the target can
+    reach it. A real S3 endpoint is reachable from anywhere; this machine's MinIO is reachable from Docker
+    Desktop's cluster, but not from an SSH host.
+  - **Managed cloud platforms** (aws-ecs, azure-aca, gcp-cloudrun) are refused: use their own automated
+    database backups.
 - **Restore drills:** `dr_drill` restores a backup into a throw-away PostgreSQL container and checks the
   Alembic version and row counts. It compares them with the live database, measures RTO and RPO, and then
   removes the container. Production is never touched.
@@ -414,11 +429,10 @@ a root cause and actions. `postmortem_generate` writes a blameless postmortem.
 
 **Not yet:**
 - **Alert delivery:** added in Phase 9 (Alertmanager and receivers).
-- **Off-site backups, uptime probes and monitoring of ssh-vm/k8s environments:** added in Phase 9 (see
-  Deploy strategies). Scheduled backups of ssh-vm and k8s environments (a sidecar or CronJob there) aren't
-  built; `db_backup_env` and pre-deploy backups of those environments are copied off-site.
+- **Off-site backups, uptime probes, monitoring and scheduled backups of ssh-vm/k8s environments:** added in
+  Phase 9 (see Deploy strategies).
 
-## What Phase 9 provides so far (hardening)
+## What Phase 9 provides (hardening)
 
 | Toolset | New tools |
 |---|---|
@@ -586,7 +600,7 @@ below); on aws-ecs, azure-aca and gcp-cloudrun `observability_setup` refuses and
 monitoring (CloudWatch, Azure Monitor, Cloud Monitoring).
 
 Deploy strategies per provider (`cd_strategy_set` reports whether a strategy is carried out, and the
-deployment record shows the one used): compose and ssh-vm recreate or blue-green; k8s rolling, blue-green or
+deployment record shows the one used): compose and ssh-vm recreate, blue-green or canary; k8s rolling, blue-green or
 canary (rolling with `renderer=helm`); knative, azure-aca and gcp-cloudrun always blue-green (a new revision
 beside the old one, traffic moved once it is ready, rollback moves it back); aws-ecs rolling (new tasks
 before old ones stop, with the circuit breaker).
@@ -622,7 +636,7 @@ doesn't support the chosen strategy falls back to its default and says so in the
 | `recreate` (default) | stop, then start (seconds of downtime) | rolling update |
 | `rolling` | recreate | rolling update with no unavailable pods |
 | `blue-green` | two colors behind a generated nginx edge proxy | two Deployments, Service selector switch |
-| `canary` | recreate | canary Deployment, weighted by replicas, promoted after metrics analysis |
+| `canary` | the new color takes a share of traffic at the edge, promoted after metrics analysis | canary Deployment, weighted by replicas, promoted after metrics analysis |
 
 **Blue-green on compose and ssh-vm** (`deploy/compose.bluegreen.yaml`, generated on each deploy):
 - **Layout:** one compose project holds the database, an edge proxy (`nginx-unprivileged`) that owns the
@@ -638,6 +652,20 @@ doesn't support the chosen strategy falls back to its default and says so in the
   backward compatible (expand now, contract in a later release). `cd_strategy_set` says so.
 - **State:** the live color and each color's version are in the environment config and rendered into the env
   file (`LIVE_COLOR`, `BLUE_TAG`, `GREEN_TAG`), so `env_up` and restarts come back on the same color.
+
+**Canary on compose and ssh-vm** (the same two-color layout):
+- **A deploy:** starts the new version in the idle color (migrations once, health and `/healthz` and
+  `/readyz` checks, as for blue-green). The edge then sends it `canary_weight` percent of requests (nginx
+  `split_clients` on the request id) and the rest to the live color.
+- **Analysis:** after the smoke test the deploy sends probe traffic to the canary and reads its backend's own
+  `/metrics`. It checks the 5xx ratio (`canary_max_error_ratio`) and that the canary's services are still
+  healthy.
+- **Promotion:** all traffic moves to the canary's color; the old color keeps running for an instant
+  rollback.
+- **Failure:** the automatic rollback sends all traffic back to the live color and removes the canary's
+  services.
+- **First deploy:** a first deploy, or a version that already runs, behaves like blue-green.
+- **Restarts:** the split lives in the edge's tmpfs, so a restarted edge serves only the live color.
 
 **Blue-green and canary on k8s** (renderer `kubectl`):
 - **Blue-green:** Deployments `backend-blue`/`backend-green` (and the frontends). The idle color is rolled
@@ -807,9 +835,9 @@ admin user and tokens in `~/.sdlc-forge/`, and logs Docker in to Gitea's contain
 
 Setup, service mode and the Linux equivalent are in [docs/going-live.md](docs/going-live.md).
 
-**Not yet (rest of Phase 9):**
-- **Integrations and stacks:** GitHub Issues and Gitea sync (above), the backend and frontend pack
-  interfaces, and the Django, Express and Next.js packs (below) are done.
+**Phase 9 is complete:** GitHub Issues and Gitea sync (above), the backend and frontend pack interfaces,
+and the Django, Express and Next.js packs (below) are done. The extension guide is
+[docs/extending.md](docs/extending.md).
 
 ### Stack packs
 

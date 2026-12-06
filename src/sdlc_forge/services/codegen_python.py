@@ -316,6 +316,13 @@ def build_model(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
                 f"    {r['name']}: Mapped[list[{tgt.name}]] = relationship(secondary={assoc_table(ent, r)!r})"
             )
     m2m = datamodel.m2m_relations(ent, by_name)
+    inverse = datamodel.m2m_inverse(ent, by_name)
+    for inv in inverse:  # read-only: the links are set on the source side
+        targets.add(inv["source"])
+        table = assoc_table(by_name[inv["source"]], inv["relation"])
+        rel_lines.append(
+            f"    {inv['name']}: Mapped[list[{inv['source']}]] = relationship(secondary={table!r}, viewonly=True)"
+        )
     if rel_lines:
         lines.append("")
         lines += rel_lines
@@ -333,6 +340,18 @@ def build_model(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
                 f"    def {datamodel.m2m_ids_field(r)}(self) -> list[{id_t}]:",
                 f"        return [item.id for item in self.{r['name']}]",
             ]
+    for inv in inverse:
+        id_t = id_py(by_name[inv["source"]].id_type)
+        if id_t.startswith("uuid."):
+            uses["uuid"] = True
+        alive = " if item.deleted_at is None" if inv["soft_delete"] else ""
+        lines += [
+            "",
+            "    @property",
+            f"    def {inv['ids_field']}(self) -> list[{id_t}]:",
+            f'        """Ids of the {inv["source"]} records linking to this one (read-only here)."""',
+            f"        return sorted(item.id for item in self.{inv['name']}{alive})",
+        ]
     targets.discard(ent.name)
 
     head = [HEADER, "from __future__ import annotations", ""]
@@ -483,6 +502,13 @@ def build_schema(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
         create.append(f"    {ids_field}: list[{item}] = Field(default_factory=list, description={desc!r})")
         update.append(f"    {ids_field}: list[{item}] | None = Field(default=None, description={desc!r})")
         read.append(f"    {ids_field}: list[{item}] = Field(description={desc!r})")
+    for inv in datamodel.m2m_inverse(ent, by_name):
+        item = id_py(by_name[inv["source"]].id_type)
+        if item.startswith("uuid."):
+            needs.add("uuid")
+        needs.add("field")
+        desc = f"Ids of the {inv['source']} records linking to this one (set on {inv['source']})"
+        read.append(f"    {inv['ids_field']}: list[{item}] = Field(description={desc!r})")
     # Pydantic requires fields without defaults before fields with defaults only in dataclasses, not BaseModel.
 
     imports = [HEADER, "from __future__ import annotations", ""]
@@ -595,16 +621,8 @@ def build_service(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
 
 # ---- record ownership -------------------------------------------------------------------
 
-OWNER_NAMES = ("owner", "user", "created_by", "author", "customer")
-
-
-def owner_relation(ent: DataEntity, by_name: dict[str, DataEntity]) -> dict[str, Any] | None:
-    """The many_to_one reference to User that makes a user the owner of a record (None if there is none).
-    With several, a relation named owner/user/created_by/author/customer wins, else the first."""
-    if ent.name == "User" or "User" not in by_name:
-        return None
-    refs = [r for r in ent.relations if r["kind"] == "many_to_one" and r["target"] == "User"]
-    return next((r for name in OWNER_NAMES for r in refs if r["name"] == name), refs[0] if refs else None)
+OWNER_NAMES = datamodel.OWNER_NAMES
+owner_relation = datamodel.owner_relation
 
 
 def owner_bypass_roles(entities: list[DataEntity], endpoints: list[ApiEndpoint]) -> list[str]:
@@ -1270,7 +1288,7 @@ def build_entity_tests(
             routes, flavor, fn, fixtures, owner_col, bypass, user_roles_default, user_json, url, payload
         )
     for r in m2m:
-        out += _m2m_tests(routes, r, by_name, fn, fixtures, hdr, me, mine, payload, url)
+        out += _m2m_tests(routes, r, by_name, fn, fixtures, hdr, me, mine, payload, url, flavor.refresh)
     return "\n".join(out).rstrip() + "\n"
 
 
@@ -1393,6 +1411,7 @@ def _m2m_tests(
     mine: Callable[..., str],
     payload: Callable[..., str],
     url: Callable[..., str],
+    refresh: str = "db.refresh({obj})",
 ) -> list[str]:
     """Linking records through a many-to-many relation: create, read back, replace, clear, unknown id."""
     ids = datamodel.m2m_ids_field(rel)
@@ -1417,6 +1436,7 @@ def _m2m_tests(
             "    assert r.status_code == 201, r.text",
             f"    assert sorted(map(str, r.json()[{ids!r}])) == sorted([str(a.id), str(b.id)])",
             '    obj_id = r.json()["id"]',
+            *_inverse_check(routes, rel, by_name, refresh),
             f"    body[{ids!r}] = [{missing}]",
             f"    assert client.post({url(ep)}, json=body, headers={hdr(ep)}).status_code == 422",
         ]
@@ -1440,6 +1460,27 @@ def _m2m_tests(
             f"    assert client.{verb}({url(ep, expr='obj_id')}, json={{{ids!r}: None}}, headers={hdr(ep)}).status_code == 422",
         ]
     return [*lines, ""]
+
+
+def _inverse_check(
+    routes: EntityRoutes, rel: dict[str, Any], by_name: dict[str, DataEntity], refresh: str
+) -> list[str]:
+    """When the target exposes the link from its side (<source>_ids), it lists the new record."""
+    source = routes.entity.name
+    inv = next(
+        (
+            x
+            for x in datamodel.m2m_inverse(by_name[rel["target"]], by_name)
+            if x["source"] == source and x["relation"]["name"] == rel["name"]
+        ),
+        None,
+    )
+    if inv is None:
+        return []
+    return [
+        f"    {refresh.format(obj='a')}",
+        f"    assert str(obj_id) in [str(i) for i in a.{inv['ids_field']}]",
+    ]
 
 
 def build_seed(entities: list[DataEntity], by_name: dict[str, DataEntity]) -> str:

@@ -267,6 +267,20 @@ async def test_quality_pipeline_end_to_end(app: App) -> None:
         assert (await call(c, "smoke_test", project=slug))["ok"]
         perf = await call(c, "perf_test", project=slug, path="/healthz", users=5, duration_seconds=3)
         assert perf["metrics"]["requests"] > 0 and perf["metrics"]["errors"] == 0
+        sast = await call(c, "sast_scan", project=slug)
+        assert sast["ok"] and sast["frontend"]["issues"] == 0 and not sast["frontend"].get("skipped"), sast[
+            "frontend"
+        ]["top"]
+        # an XSS sink in the frontend is a high finding (and would block the testing -> staging gate)
+        sink = app.workspace.project_dir(slug) / "frontend/src/Sink.tsx"
+        sink.write_text(
+            "export function Sink({ html }: { html: string }) {\n"
+            "  return <div dangerouslySetInnerHTML={{ __html: html }} />;\n}\n",
+            encoding="utf-8",
+        )
+        sast = await call(c, "sast_scan", project=slug)
+        assert not sast["ok"] and sast["frontend"]["high_or_worse"] >= 1, sast
+        sink.unlink()
         assert (await call(c, "sast_scan", project=slug))["ok"]
         deps = await call(c, "dependency_audit", project=slug)
         assert deps["backend"]["ok"] and deps["frontend"]["ok"], deps

@@ -267,45 +267,39 @@ async def test_k8s_bluegreen_canary_and_helm(app: App) -> None:
 
 @needs_docker
 async def test_minio_offsite_backup_and_dr_drill(app: App) -> None:
-    async with Client(app.server, read_timeout_seconds=1200) as c:
-        slug = (await call(c, "project_create", name="Offsite Drill", init_git=False))["slug"]
-        user = slug.replace("-", "_")
-        backups = app.workspace.project_dir(slug) / ".sdlc" / "backups"
-        backups.mkdir(parents=True)
-        dump = backups / "prod-20261201-000000.dump"
-        _make_dump(user, dump)
-        conf = await call(c, "offsite_configure", project=slug, env="prod", keep_days=30)
-        assert conf["reachable"], conf
-        assert conf["offsite"]["managed"] and conf["console"].startswith("http://127.0.0.1:")
-        pushed = await call(c, "offsite_push", project=slug, env="prod")
-        assert pushed["ok"] and pushed["object"].endswith("/prod/prod-20261201-000000.dump"), pushed
-        listed = await call(c, "offsite_list", project=slug, env="prod")
-        assert [b["name"] for b in listed["backups"]] == ["prod-20261201-000000.dump"]
-        dump.unlink()  # the disaster: this machine's copies are gone
-        out = await call(c, "dr_drill", project=slug, env="prod", source="offsite")
-        assert out["ok"], out
-        assert (
-            out["source"] == "offsite" and out["tables"]["items"] == 25 and out["alembic_version"] == "abc123"
-        )
-        assert out["backup"].endswith("offsite/prod-20261201-000000.dump")
-        with app.db.session() as s:
-            assert ops.load(app.workspace, get_project(s, slug))["dr_drills"][-1]["source"] == "offsite"
-        # leave the managed server running (it is shared), but remove this project's objects
-        with app.db.session() as s:
-            p = get_project(s, slug)
-            from sdlc_forge.services import environments as envs
-
-            env = envs.get_env(s, p, "prod")
-            await offsite.rclone(
-                s,
-                app.vault,
-                app.workspace,
-                app.runner,
-                p,
-                env,
-                "purge",
-                offsite.remote_dir(env.config["offsite"], "prod"),
+    # the test's data directory is new each run, so it needs a managed server of its own: one already
+    # there belongs to another data directory (other root credentials) and is left alone
+    if subprocess.run(["docker", "inspect", offsite.MINIO_NAME], capture_output=True).returncode == 0:
+        pytest.skip(f"a {offsite.MINIO_NAME} container already exists (started by another data directory)")
+    try:
+        async with Client(app.server, read_timeout_seconds=1200) as c:
+            slug = (await call(c, "project_create", name="Offsite Drill", init_git=False))["slug"]
+            user = slug.replace("-", "_")
+            backups = app.workspace.project_dir(slug) / ".sdlc" / "backups"
+            backups.mkdir(parents=True)
+            dump = backups / "prod-20261201-000000.dump"
+            _make_dump(user, dump)
+            conf = await call(c, "offsite_configure", project=slug, env="prod", keep_days=30)
+            assert conf["reachable"], conf
+            assert conf["offsite"]["managed"] and conf["console"].startswith("http://127.0.0.1:")
+            pushed = await call(c, "offsite_push", project=slug, env="prod")
+            assert pushed["ok"] and pushed["object"].endswith("/prod/prod-20261201-000000.dump"), pushed
+            listed = await call(c, "offsite_list", project=slug, env="prod")
+            assert [b["name"] for b in listed["backups"]] == ["prod-20261201-000000.dump"]
+            dump.unlink()  # the disaster: this machine's copies are gone
+            out = await call(c, "dr_drill", project=slug, env="prod", source="offsite")
+            assert out["ok"], out
+            assert (
+                out["source"] == "offsite"
+                and out["tables"]["items"] == 25
+                and out["alembic_version"] == "abc123"
             )
+            assert out["backup"].endswith("offsite/prod-20261201-000000.dump")
+            with app.db.session() as s:
+                assert ops.load(app.workspace, get_project(s, slug))["dr_drills"][-1]["source"] == "offsite"
+    finally:  # the server this test started, and its volume
+        subprocess.run(["docker", "rm", "-f", offsite.MINIO_NAME], capture_output=True)
+        subprocess.run(["docker", "volume", "rm", offsite.MINIO_VOLUME], capture_output=True)
 
 
 def _make_dump(user: str, dest: Path) -> None:

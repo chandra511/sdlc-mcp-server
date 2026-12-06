@@ -45,11 +45,16 @@ EDGE_FILE = "bluegreen-edge.conf"
 
 
 def enabled(env: Environment | None) -> bool:
+    """The two-color topology: the blue-green and canary strategies of compose and ssh-vm."""
     return (
         env is not None
         and env.provider in ("compose", "ssh-vm")
-        and (env.config or {}).get("deploy_strategy") == "blue-green"
+        and (env.config or {}).get("deploy_strategy") in ("blue-green", "canary")
     )
+
+
+def is_canary(env: Environment | None) -> bool:
+    return enabled(env) and (env.config or {}).get("deploy_strategy") == "canary"  # type: ignore[union-attr]
 
 
 def other(color: str | None) -> str:
@@ -85,6 +90,8 @@ def edge_conf() -> str:
     # a file mounted as a compose config: no compose interpolation, so $ stays single
     return "\n".join(
         [
+            "# http-level settings written at run time (the canary's traffic split); none most of the time",
+            "include /tmp/live/http-*.conf;",
             "server {",
             "    listen 8080;",
             "    server_name _;",
@@ -301,6 +308,32 @@ async def up(p: ComposeProvider, version: str) -> dict[str, Any]:
                 return {"healthy": True, "services": ps, "bluegreen": info}
     idle = other(live) if live else "blue"
     first = live is None
+    failed = await _start_idle(p, version, st, idle)
+    if failed:
+        return failed
+    if not first:
+        sw = await switch(p, idle)
+        if not sw["ok"]:
+            return {"healthy": False, "reason": f"switching the edge to {idle} failed: {sw.get('error')}"}
+    st.update(live=idle, previous=live, switched_at=_now())
+    _save(env, st)
+    await p._render(version)  # LIVE_COLOR in the env file follows the switch
+    return {
+        "healthy": True,
+        "services": await p.status(),
+        "bluegreen": {**st, "switched": f"{live or '-'} -> {idle}", "kept_for_rollback": live},
+    }
+
+
+async def _start_idle(
+    p: ComposeProvider, version: str, st: dict[str, Any], idle: str
+) -> dict[str, Any] | None:
+    """Start ``version`` in the idle color (db and edge first, then the migrations once) and wait until it is
+    healthy and answers /healthz and /readyz. Returns None, or the failure after removing the idle color
+    (it never took traffic, so the environment is back to just the live color)."""
+    env, project = p.env, p.project
+    live = st.get("live")
+    first = live is None
     st[idle] = version
     if first:
         st["live"] = idle  # nothing serves yet: the edge starts on the color being deployed
@@ -314,7 +347,7 @@ async def up(p: ComposeProvider, version: str) -> dict[str, Any]:
         return {"healthy": False, "reason": "starting db and edge failed", "output_tail": _tail(core)}
     mig = await p.compose("run", "--rm", "--no-deps", "migrate", timeout=900)
     if not mig.ok:
-        return {"healthy": False, "reason": "migration job failed", "output_tail": _tail(mig), "services": ps}
+        return {"healthy": False, "reason": "migration job failed", "output_tail": _tail(mig)}
     names = services_of(project, idle)
     started = await p.compose(*base, "--no-deps", "--force-recreate", *names)
     health = (
@@ -323,32 +356,207 @@ async def up(p: ComposeProvider, version: str) -> dict[str, Any]:
         else {"healthy": False, "reason": f"starting {idle} failed", "output_tail": _tail(started)}
     )
     checks = await probe(p, idle) if health["healthy"] else {"ok": False}
-    if not (health["healthy"] and checks["ok"]):
-        logs = await p.logs(None, 40)
-        # the idle color never took traffic: remove it so the environment is back to just the live color
-        await p.compose("rm", "-s", "-f", *names, timeout=180)
-        st[idle] = None
-        if first:
-            st["live"] = None
-        _save(env, st)
-        return {
-            **health,
-            "healthy": False,
-            "reason": health.get("reason") or f"{idle} did not answer /healthz and /readyz",
-            "output_tail": logs[-30:],
-            "bluegreen": {"idle": idle, "probe": checks.get("checks"), "live": live},
-        }
-    if not first:
-        sw = await switch(p, idle)
-        if not sw["ok"]:
-            return {"healthy": False, "reason": f"switching the edge to {idle} failed: {sw.get('error')}"}
-    st.update(live=idle, previous=live, switched_at=_now())
+    if health["healthy"] and checks["ok"]:
+        return None
+    logs = await p.logs(None, 40)
+    await p.compose("rm", "-s", "-f", *names, timeout=180)
+    st[idle] = None
+    if first:
+        st["live"] = None
     _save(env, st)
-    await p._render(version)  # LIVE_COLOR in the env file follows the switch
+    return {
+        **health,
+        "healthy": False,
+        "reason": health.get("reason") or f"{idle} did not answer /healthz and /readyz",
+        "output_tail": logs[-30:],
+        "bluegreen": {"idle": idle, "probe": checks.get("checks"), "live": live},
+    }
+
+
+# ---- canary: the new version in the idle color takes a share of the traffic ----------------------------
+
+
+CANARY_FILE = "/tmp/live/http-canary.conf"  # noqa: S108 - in the edge's tmpfs
+
+
+def canary_settings(env: Environment) -> dict[str, Any]:
+    cfg = dict((env.config or {}).get("canary_settings") or {})
+    return {"weight": int(cfg.get("weight", 20)), "max_error_ratio": float(cfg.get("max_error_ratio", 0.05))}
+
+
+def split_script(canary: str, live: str, weight: int, port: int) -> str:
+    """Shell for the edge: ``weight`` percent of requests (by request id) to the canary color, the rest to the
+    live one. split_clients is http-level, so it goes in its own file next to the server-level upstream."""
+    split = [
+        'split_clients "${request_id}" $canary_color {',
+        f"    {int(weight)}% {canary};",
+        f"    * {live};",
+        "}",
+    ]
+    upstream = [f"set $live_upstream http://entry-$canary_color:{port};", "set $live_color $canary_color;"]
+    return (
+        "mkdir -p /tmp/live"
+        f" && printf '%s\\n' {' '.join(shlex.quote(x) for x in split)} > {CANARY_FILE}"
+        f" && printf '%s\\n' {' '.join(shlex.quote(x) for x in upstream)} > /tmp/live/upstream.conf"
+        " && nginx -t -q && nginx -s reload"
+    )
+
+
+def unsplit_script(color: str, port: int) -> str:
+    """Shell for the edge: all traffic to ``color`` again, without the canary split."""
+    return (
+        f"rm -f {CANARY_FILE} && "
+        + upstream_script(shlex.quote(color), port)
+        + " && nginx -t -q && nginx -s reload && "
+        + settle_script(color)
+    )
+
+
+def settle_script(color: str, seconds: int = 15) -> str:
+    """Shell for the edge, after a reload: wait (up to ``seconds``) until five requests in a row through the
+    edge are answered with ``color``, so no worker still running the old config is left serving."""
+    want = shlex.quote(f"x-deploy-color: {color}")
+    probe = "wget -S -q -O /dev/null -T 5 http://127.0.0.1:8080/healthz 2>&1 | tr A-Z a-z | grep -q " + want
+    return (
+        f"i=0; while [ $i -lt {seconds} ]; do n=0; "
+        f"for _ in 1 2 3 4 5; do {probe} && n=$((n+1)); done; "
+        '[ "$n" -eq 5 ] && break; i=$((i+1)); sleep 1; done; true'
+    )
+
+
+async def _edge(p: ComposeProvider, script: str) -> dict[str, Any]:
+    res = await p.compose("exec", "-T", "edge", "sh", "-c", script, timeout=60)
+    return {"ok": res.ok, **({} if res.ok else {"error": (res.stderr or res.stdout).strip()[-300:]})}
+
+
+async def _edge_current(p: ComposeProvider) -> None:
+    """An edge started from an older generated config has no http-level include: recreate it (once)."""
+    res = await p.compose(
+        "exec", "-T", "edge", "grep", "-q", "http-", "/etc/nginx/conf.d/default.conf", timeout=60
+    )
+    if not res.ok:
+        await p.compose(
+            "up", "-d", "--no-build", "--no-deps", "--force-recreate", "--wait", "edge", timeout=180
+        )
+
+
+async def canary_up(p: ComposeProvider, version: str) -> dict[str, Any]:
+    """Start the new version in the idle color and send it ``weight`` percent of the traffic. ``finalize``
+    judges it by its own metrics and promotes it (all traffic, the old color kept for rollback) or ``revert``
+    removes it. The first deploy, and a version that already runs, behave like blue-green."""
+    env, project = p.env, p.project
+    st = state(env)
+    live = st.get("live")
+    ps = await p.status()
+    if live is None or st.get(live) == version or not _running(ps, ["edge", *services_of(project, live)]):
+        out = await up(p, version)
+        return {**out, "canary": {"note": "nothing live to compare with: deployed like blue-green"}}
+    idle = other(live)
+    if st.get("canary"):  # a previous canary was never judged: drop it first
+        await canary_abort(p, st.get(live) or version)
+        st = state(env)
+    failed = await _start_idle(p, version, st, idle)
+    if failed:
+        return {**failed, "canary": {"version": version, "stable": st.get(live)}}
+    await _edge_current(p)
+    settings = canary_settings(env)
+    _, port = entry(project)
+    sw = await _edge(p, split_script(idle, live, settings["weight"], port))
+    if not sw["ok"]:
+        await p.compose("rm", "-s", "-f", *services_of(project, idle), timeout=180)
+        st[idle] = None
+        _save(env, st)
+        return {"healthy": False, "reason": f"splitting traffic at the edge failed: {sw.get('error')}"}
+    st.update(canary=idle, canary_version=version, phase="canary", canary_at=_now())
+    _save(env, st)
     return {
         "healthy": True,
         "services": await p.status(),
-        "bluegreen": {**st, "switched": f"{live or '-'} -> {idle}", "kept_for_rollback": live},
+        "canary": {**st, "traffic_share_percent": settings["weight"], "stable": st.get(live)},
+    }
+
+
+async def _canary_metrics(p: ComposeProvider, color: str) -> tuple[bool, str]:
+    res = await p.compose(
+        "exec",
+        "-T",
+        "edge",
+        "wget",
+        "-q",
+        "-O",
+        "-",
+        "-T",
+        "5",
+        f"http://backend_{color}:8000/metrics",
+        timeout=60,
+    )
+    return res.ok, res.stdout or ""
+
+
+async def canary_finalize(p: ComposeProvider, version: str) -> dict[str, Any]:
+    """Judge the canary by its backend's own metrics (5xx ratio) and health, then promote or fail."""
+    from sdlc_forge.services import k8s_rollouts
+
+    env, project = p.env, p.project
+    st = state(env)
+    color = st.get("canary")
+    if st.get("phase") != "canary" or not color or st.get("canary_version") != version:
+        return {"ok": True, "skipped": True}
+    settings = canary_settings(env)
+    _, port = entry(project)
+    for _ in range(5):  # traffic of our own, straight to the canary, on top of its share of real traffic
+        for path in ("/healthz", "/readyz"):
+            await p.compose(
+                "exec", "-T", "edge", "wget", "-q", "-O", "/dev/null", "-T", "5",
+                f"http://entry-{color}:{port}{path}", timeout=60,
+            )  # fmt: skip
+        await asyncio.sleep(1)
+    ok, text = await _canary_metrics(p, color)
+    total, bad = k8s_rollouts.error_ratio(text) if ok else (0.0, 0.0)
+    healthy = _running(await p.status(), services_of(project, color))
+    ratio = bad / total if total else 1.0
+    analysis = {
+        "color": color,
+        "requests": int(total),
+        "errors_5xx": int(bad),
+        "error_ratio": round(ratio, 4),
+        "max_error_ratio": settings["max_error_ratio"],
+        "healthy": healthy,
+    }
+    if not ok or total == 0 or ratio > settings["max_error_ratio"] or not healthy:
+        return {"ok": False, "reason": "canary analysis failed", "analysis": analysis}
+    sw = await _edge(p, unsplit_script(color, port))
+    if not sw["ok"]:
+        return {
+            "ok": False,
+            "reason": f"promoting at the edge failed: {sw.get('error')}",
+            "analysis": analysis,
+        }
+    live = st.get("live")
+    st.update(live=color, previous=live, switched_at=_now(), canary=None, phase="stable", promoted_at=_now())
+    _save(env, st)
+    await p._render(version)  # LIVE_COLOR follows the promotion
+    return {"ok": True, "analysis": analysis, "promoted": version, "kept_for_rollback": live}
+
+
+async def canary_abort(p: ComposeProvider, version: str) -> dict[str, Any]:
+    """Automatic rollback: all traffic back to the live color (still ``version``), the canary removed."""
+    env, project = p.env, p.project
+    st = state(env)
+    color, live = st.get("canary"), st.get("live")
+    if not color or not live:
+        return await up(p, version)  # not a canary situation: blue-green handles it (switch or redeploy)
+    _, port = entry(project)
+    sw = await _edge(p, unsplit_script(live, port))
+    await p.compose("rm", "-s", "-f", *services_of(project, color), timeout=180)
+    st.update({color: None, "canary": None, "canary_version": None, "phase": "stable", "aborted_at": _now()})
+    _save(env, st)
+    await p._render(st.get(live) or version)
+    return {
+        "healthy": sw["ok"],
+        "services": await p.status(),
+        "canary": {**st, "note": f"canary removed; {live} untouched"},
+        **({} if sw["ok"] else {"reason": f"restoring the edge failed: {sw.get('error')}"}),
     }
 
 

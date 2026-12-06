@@ -179,6 +179,19 @@ async def ensure_minio(
     state = await runner.run(
         ["docker", "inspect", "--format", "{{.State.Running}}", MINIO_NAME], cwd=cwd, timeout=30
     )
+    if state.ok:  # the server exists: it must be ours (another data directory has other root credentials)
+        env = await runner.run(
+            ["docker", "inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", MINIO_NAME],
+            cwd=cwd,
+            timeout=30,
+        )
+        if env.ok and f"MINIO_ROOT_USER={user}" not in env.stdout.splitlines():
+            raise SDLCError(
+                f"the Docker container {MINIO_NAME} was started by another SDLC Forge data directory and "
+                "does not accept this one's credentials; use endpoint/access_key/secret_key with that "
+                f"server's credentials, or remove it (docker rm -f {MINIO_NAME}; its objects stay in the "
+                f"volume {MINIO_VOLUME}) and configure again"
+            )
     if state.ok and state.stdout.strip() == "true":
         return {"server": MINIO_NAME, "started": False}
     await runner.run(["docker", "network", "create", MINIO_NETWORK], cwd=cwd, timeout=60)  # may exist

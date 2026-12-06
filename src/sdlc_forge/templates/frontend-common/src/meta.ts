@@ -106,6 +106,14 @@ function sameValue(a: FormValue | undefined, b: FormValue | undefined): boolean 
 }
 
 /** An id as the API expects it: a number for integer ids, the text for uuids. */
+/** name@domain.tld without spaces: a linear check (the usual regex backtracks on long input). */
+export function isEmail(text: string): boolean {
+  const at = text.indexOf("@");
+  const domain = text.slice(at + 1);
+  const dot = domain.lastIndexOf(".");
+  return at > 0 && !/\s/.test(text) && !domain.includes("@") && dot > 0 && dot < domain.length - 1;
+}
+
 function toId(text: string): string | number {
   return /^-?\d+$/.test(text) ? Number(text) : text;
 }
@@ -189,7 +197,7 @@ export function toPayload(fields: FieldMeta[], values: FormValues, partial = fal
         break;
       }
       case "decimal":
-        if (!/^-?\d+(\.\d+)?$/.test(text)) errors[f.name] = "Must be a number like 12.50";
+        if (!/^-?\d+$|^-?\d+\.\d+$/.test(text)) errors[f.name] = "Must be a number like 12.50";
         else payload[f.name] = text;
         break;
       case "datetime": {
@@ -213,7 +221,7 @@ export function toPayload(fields: FieldMeta[], values: FormValues, partial = fal
         else payload[f.name] = text;
         break;
       case "email":
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(text)) errors[f.name] = "Must be an email address";
+        if (!isEmail(text)) errors[f.name] = "Must be an email address";
         else payload[f.name] = text;
         break;
       default:

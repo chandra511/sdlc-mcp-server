@@ -31,25 +31,39 @@ from sdlc_forge.services import toolparse
 # ---- SAST -----------------------------------------------------------------------------------------
 
 
+FRONTEND_SAST_CONFIG = "eslint.security.mjs"
+
+
 async def sast(s: Session, workspace: Workspace, runner: Runner, project: Project) -> dict[str, Any]:
-    q.targets(project, "backend")
-    tool = be.pack(project).sast_tool()
-    res, parsed = await q._backend_tool(workspace, runner, project, tool)
-    if parsed is None:
-        if "No module named" in res.stderr or "Cannot find module" in res.stderr:
-            raise SDLCError(
-                f"{tool.tool} is not installed in the backend; run backend_install with upgrade=true "
-                "(it is a dev dependency of newly generated backends)"
-            )
-        return {"ok": False, "error": f"{tool.tool} output could not be read", **be._brief(res)}
-    items = parsed
+    """SAST over every scaffolded side: the backend pack's tool (bandit, or ESLint with
+    eslint-plugin-security for Node), and ESLint with eslint-plugin-security over the frontend. Each side is
+    recorded as its own scan; high or critical issues block the testing -> staging gate."""
+    sides = q.targets(project, "all")
+    parts: dict[str, dict[str, Any]] = {}
+    if "backend" in sides:
+        parts["backend"] = await _sast_backend(s, workspace, runner, project)
+    if "frontend" in sides:
+        parts["frontend"] = await _sast_frontend(s, workspace, runner, project)
+    if len(parts) == 1:
+        return next(iter(parts.values()))
+    return {
+        "ok": all(p.get("ok") for p in parts.values()),
+        "issues": sum(int(p.get("issues", 0)) for p in parts.values()),
+        "high_or_worse": sum(int(p.get("high_or_worse", 0)) for p in parts.values()),
+        **parts,
+    }
+
+
+def _sast_record(
+    s: Session, project: Project, tool: str, target: str, items: list[dict[str, Any]]
+) -> dict[str, Any]:
     blocking = [i for i in items if fnd.at_least(fnd.norm_severity(i["severity"]), "high")]
     rec = fnd.record_scan(
         s,
         project,
         category="sast",
-        tool=tool.tool,
-        target="backend",
+        tool=tool,
+        target=target,
         ok=not blocking,
         summary={
             "issues": len(items),
@@ -64,8 +78,51 @@ async def sast(s: Session, workspace: Workspace, runner: Runner, project: Projec
         "high_or_worse": len(blocking),
         **rec,
         "top": items[:20],
-        "note": "Frontend code is covered by ESLint and the strict CSP; add eslint-plugin-security for SAST.",
     }
+
+
+async def _sast_backend(s: Session, workspace: Workspace, runner: Runner, project: Project) -> dict[str, Any]:
+    tool = be.pack(project).sast_tool()
+    res, parsed = await q._backend_tool(workspace, runner, project, tool)
+    if parsed is None:
+        if "No module named" in res.stderr or "Cannot find module" in res.stderr:
+            raise SDLCError(
+                f"{tool.tool} is not installed in the backend; run backend_install with upgrade=true "
+                "(it is a dev dependency of newly generated backends)"
+            )
+        return {"ok": False, "error": f"{tool.tool} output could not be read", **be._brief(res)}
+    return _sast_record(s, project, tool.tool, "backend", parsed)
+
+
+async def _sast_frontend(
+    s: Session, workspace: Workspace, runner: Runner, project: Project
+) -> dict[str, Any]:
+    folder = fe.frontend_dir(workspace, project)
+    if not (folder / FRONTEND_SAST_CONFIG).is_file():
+        return {
+            "ok": True,
+            "skipped": True,
+            "note": f"frontend/{FRONTEND_SAST_CONFIG} is missing (the frontend predates frontend SAST): add "
+            "eslint-plugin-security and that config, or regenerate with frontend_scaffold force=true",
+        }
+    eslint = q._node(workspace, project, "eslint/bin/eslint.js")
+    if not (folder / "node_modules" / "eslint-plugin-security").is_dir():
+        raise SDLCError(
+            "eslint-plugin-security is not installed in the frontend; run frontend_install "
+            "(it is a dev dependency of newly generated frontends)"
+        )
+    res = await runner.run(
+        ["node", eslint, ".", "-c", FRONTEND_SAST_CONFIG, "-f", "json"], cwd=folder, timeout=600
+    )
+    parsed = toolparse.parse(
+        "eslint-security-json",
+        res.stdout,
+        lambda path: q._rel(workspace, project, path, "frontend"),
+        "frontend",
+    )
+    if parsed is None:
+        return {"ok": False, "error": "eslint output could not be read", **be._brief(res)}
+    return _sast_record(s, project, "eslint-security", "frontend", parsed)
 
 
 # ---- dependencies -----------------------------------------------------------------------------------

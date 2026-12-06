@@ -87,6 +87,57 @@ def m2m_relations(ent: DataEntity, by_name: dict[str, DataEntity]) -> list[dict[
     return [r for r in ent.relations if r["kind"] == "many_to_many" and r["target"] in by_name]
 
 
+OWNER_NAMES = ("owner", "user", "created_by", "author", "customer")
+
+
+def owner_relation(ent: DataEntity, by_name: dict[str, DataEntity]) -> dict[str, Any] | None:
+    """The many_to_one reference to User that makes a user the owner of a record (None if there is none).
+    With several, a relation named owner/user/created_by/author/customer wins, else the first."""
+    if ent.name == "User" or "User" not in by_name:
+        return None
+    refs = [r for r in ent.relations if r["kind"] == "many_to_one" and r["target"] == "User"]
+    return next((r for name in OWNER_NAMES for r in refs if r["name"] == name), refs[0] if refs else None)
+
+
+def m2m_inverse(ent: DataEntity, by_name: dict[str, DataEntity]) -> list[dict[str, Any]]:
+    """Many-to-many relations declared on other entities that link to ``ent``, seen from ``ent``: read-only
+    ``<source>_ids`` lists (Tag.products -> Product.tag_ids). The relation's ``back_populates`` names the
+    inverse side (default: the source entity, pluralized). Left out:
+
+    * when the linking records belong to users (an owner reference to User): listing them would show other
+      users' record ids;
+    * for a relation to the entity itself, and when ``ent`` declares a many-to-many back to the source;
+    * when the name is already taken on ``ent``.
+
+    Each item: ``name`` (the relation on ``ent``), ``ids_field``, ``source`` (entity name), ``relation`` (the
+    source's relation dict) and ``soft_delete`` (soft-deleted source records are left out)."""
+    taken = {c["name"] for c in columns(ent, by_name)} | {r["name"] for r in ent.relations}
+    taken |= {m2m_ids_field(r) for r in m2m_relations(ent, by_name)}
+    declared_back = {r["target"] for r in m2m_relations(ent, by_name)}
+    out: list[dict[str, Any]] = []
+    for src in by_name.values():
+        if src.name == ent.name or src.name in declared_back or owner_relation(src, by_name) is not None:
+            continue
+        for r in m2m_relations(src, by_name):
+            if r["target"] != ent.name:
+                continue
+            name = str(r.get("back_populates") or pluralize(snake(src.name)))
+            ids_field = f"{singularize(name)}_ids"
+            if name in taken or ids_field in taken:
+                continue
+            taken |= {name, ids_field}
+            out.append(
+                {
+                    "name": name,
+                    "ids_field": ids_field,
+                    "source": src.name,
+                    "relation": r,
+                    "soft_delete": bool(src.soft_delete),
+                }
+            )
+    return out
+
+
 def snake(name: str) -> str:
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).lower()
 
@@ -564,12 +615,22 @@ def openapi_schemas(s: Session, project: Project) -> dict[str, Any]:
             }
             for r in m2m_relations(e, by_name)
         }
-        read_props = {**{c["name"]: _prop(c) for c in cols}, **links}
+        back = {
+            inv["ids_field"]: {
+                "type": "array",
+                "items": dict(OPENAPI_TYPES[by_name[inv["source"]].id_type]),
+                "readOnly": True,
+                "description": f"Ids of the {inv['source']} records linking to this one "
+                f"(set on {inv['source']})",
+            }
+            for inv in m2m_inverse(e, by_name)
+        }
+        read_props = {**{c["name"]: _prop(c) for c in cols}, **links, **back}
         schemas[f"{e.name}Read"] = {
             "type": "object",
             "description": e.description or f"A {e.name}.",
             "properties": read_props,
-            "required": [c["name"] for c in cols if not c.get("nullable")] + list(links),
+            "required": [c["name"] for c in cols if not c.get("nullable")] + list(links) + list(back),
         }
         schemas[f"{e.name}Create"] = {
             "type": "object",

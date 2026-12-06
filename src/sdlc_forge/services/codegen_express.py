@@ -274,8 +274,25 @@ def entity_meta(ent: DataEntity, by_name: dict[str, DataEntity]) -> dict[str, An
             if not c.get("generated") and not c.get("nullable") and not datamodel.is_secret(c["name"])
         ],
         "links": links,
+        **({"backlinks": backlinks(ent, by_name)} if datamodel.m2m_inverse(ent, by_name) else {}),
         "hasPassword": any(datamodel.is_secret(c["name"]) for c in cols),
     }
+
+
+def backlinks(ent: DataEntity, by_name: dict[str, DataEntity]) -> dict[str, Any]:
+    """Read-only "<source>_ids" fields: many-to-many relations declared on other entities (datamodel.m2m_inverse)."""
+    out: dict[str, Any] = {}
+    for inv in datamodel.m2m_inverse(ent, by_name):
+        src = by_name[inv["source"]]
+        left, right = cg.assoc_columns(src, inv["relation"])
+        out[inv["ids_field"]] = {
+            "table": cg.assoc_table(src, inv["relation"]),
+            "left": right,  # the join table's column pointing at this entity
+            "right": left,  # ... and at the source
+            "source": src.table_name,
+            "softDelete": bool(src.soft_delete),
+        }
+    return out
 
 
 def _named(name: str, kind: str, fields: list[str]) -> list[str]:
@@ -316,6 +333,9 @@ def build_model(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
         read.append(f"  {c['name']}: {read_type(c)},")
     for field, _ in links:
         read.append(f"  {field}: z.array({'z.string()' if 'Uuid' in _ else 'z.number().int()'}),")
+    for inv in datamodel.m2m_inverse(ent, by_name):
+        item = "z.string()" if by_name[inv["source"]].id_type == "uuid" else "z.number().int()"
+        read.append(f"  {inv['ids_field']}: z.array({item}),")
     text = " ".join(create + update + read)
     helpers = [
         h

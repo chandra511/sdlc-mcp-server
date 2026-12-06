@@ -21,8 +21,8 @@ from sdlc_forge.services.common import get_project
 from .test_phase3_backend import _design, call, fails
 
 EXPECTED = {
-    "compose": ("recreate", "blue-green"),
-    "ssh-vm": ("recreate", "blue-green"),
+    "compose": ("recreate", "blue-green", "canary"),
+    "ssh-vm": ("recreate", "blue-green", "canary"),
     "k8s": ("rolling", "blue-green", "canary"),
     "knative": ("blue-green",),
     "aws-ecs": ("rolling",),

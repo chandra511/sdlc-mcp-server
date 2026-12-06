@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { ApiError } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { FieldInput } from "../components/FieldInput";
+import { RelatedValue } from "../components/RelatedValue";
 import { ErrorBanner, Pagination, Spinner } from "../components/ui";
 import { canDo, formatValue, initialValues, toPayload, type Entity, type FieldMeta, type FormValues, type Row } from "../meta";
 
@@ -136,7 +137,7 @@ export function EntityDetailPage({ entity, id }: { entity: Entity; id: string })
         {entity.detailFields.map((f) => (
           <div key={f.name}>
             <dt>{f.label}</dt>
-            <dd>{formatValue(f, row[f.name])}</dd>
+            <dd>{f.reference ? <RelatedValue field={f} value={row[f.name]} /> : formatValue(f, row[f.name])}</dd>
           </div>
         ))}
       </dl>

@@ -36,6 +36,16 @@ export interface LinkInfo {
   targetName: string;
 }
 
+export interface BackLinkInfo {
+  /** join table, its column pointing at this entity, its column pointing at the linking (source) entity */
+  table: string;
+  left: string;
+  right: string;
+  /** the source entity's table, and whether its soft-deleted rows are left out */
+  source: string;
+  softDelete: boolean;
+}
+
 export interface EntityMeta {
   name: string;
   table: string;
@@ -51,6 +61,8 @@ export interface EntityMeta {
   required: string[];
   /** many-to-many "<x>_ids" API field -> join table */
   links: Record<string, LinkInfo>;
+  /** read-only "<source>_ids": many-to-many relations declared on other entities that link to this one */
+  backlinks?: Record<string, BackLinkInfo>;
   /** a write-only "password" field that is stored hashed in password_hash */
   hasPassword: boolean;
 }

@@ -112,8 +112,10 @@ def register_scans(app: App) -> None:
 
     @ts.tool("security", title="Static analysis (SAST)")
     async def sast_scan(project: str) -> dict[str, Any]:
-        """Run bandit over the backend code; issues are stored as security findings. High or critical issues
-        block the testing -> staging gate."""
+        """Static security analysis: the backend pack's tool (bandit for Python, ESLint with
+        eslint-plugin-security for Node) and ESLint with eslint-plugin-security over the frontend (plus rules
+        against eval, new Function, javascript: URLs and dangerouslySetInnerHTML). Issues are stored as
+        security findings; high or critical ones block the testing -> staging gate."""
         with app.db.session() as s:
             return await sec.sast(s, app.workspace, app.runner, get_project(s, project))
 

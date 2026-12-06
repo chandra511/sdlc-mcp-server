@@ -288,9 +288,9 @@ def render(
         **{k: v for k, v in (cfg.get("values") or {}).items()},
         **{f"FEATURE_{k.upper()}": "true" if v else "false" for k, v in (cfg.get("flags") or {}).items()},
     }
-    if cfg.get("deploy_strategy") == "blue-green" and env.provider in ("compose", "ssh-vm"):
-        from sdlc_forge.services import bluegreen
+    from sdlc_forge.services import bluegreen
 
+    if bluegreen.enabled(env):  # blue-green and canary: two colors behind the edge
         values.update(bluegreen.render_values(env, values["IMAGE_TAG"]))
     for key, secret in secrets_.items():
         values[key] = vault.decrypt(secret.ciphertext)

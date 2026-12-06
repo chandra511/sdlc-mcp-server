@@ -1,8 +1,21 @@
 import { describe, expect, it } from "vitest";
 
-import { canDo, formatValue, initialValues, toPayload, type EntityMeta, type FieldMeta } from "./meta";
+import { canDo, formatValue, initialValues, isEmail, toPayload, type EntityMeta, type FieldMeta } from "./meta";
 
 const f = (over: Partial<FieldMeta>): FieldMeta => ({ name: "x", label: "X", type: "string", required: false, nullable: false, ...over });
+
+describe("isEmail", () => {
+  it("accepts name@domain.tld only", () => {
+    expect(["a@b.co", "first.last@mail.example.org"].every(isEmail)).toBe(true);
+    expect(["bad", "@b.co", "a@b", "a@b.", "a@.b", "a b@c.de", "a@b@c.de"].some(isEmail)).toBe(false);
+  });
+
+  it("stays fast on long input", () => {
+    const start = performance.now();
+    isEmail("a@" + "a".repeat(50_000) + "!");
+    expect(performance.now() - start).toBeLessThan(100);
+  });
+});
 
 describe("toPayload", () => {
   it("coerces types and reports errors", () => {

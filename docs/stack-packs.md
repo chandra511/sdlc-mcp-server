@@ -231,6 +231,10 @@ the API client tests, the Playwright spec and the backend starter. The design-dr
 `src/app.config.json`) are the same for every pack. Both packs ship ESLint (typescript-eslint, React hooks),
 `tsc --noEmit`, Vitest + Testing Library and the same npm scripts (`lint`, `typecheck`, `test`, `build`), so
 `quality_lint`, `quality_typecheck`, `frontend_test` and the CI steps need nothing per framework.
+Both also ship `eslint.security.mjs`, the SAST config `sast_scan` runs over the frontend:
+eslint-plugin-security, plus rules against the browser XSS sinks React leaves open
+(`dangerouslySetInnerHTML`, `innerHTML`/`outerHTML` assignment, `insertAdjacentHTML`, `document.write`)
+and `eval`-like calls. A finding from a rule set to error is high and blocks the testing -> staging gate.
 
 The Next.js app renders in the browser (tokens live in `sessionStorage`), so the server sends a loading state
 and every page is dynamic: that is what lets each response carry a fresh CSP nonce. The policy matches the
@@ -268,7 +272,8 @@ client and metadata), `add_page(...)` and `describe()`.
 
 1. Add `templates/frontend-<name>/` with the framework's config, entry points and routes. Reuse the files in
    `frontend-common/` (import `meta.ts`, `auth/AuthContext.tsx`, `components/FieldInput.tsx`); override one by
-   shipping the same path. Provide the npm scripts `dev`, `build`, `typecheck`, `lint`, `test` and `e2e`.
+   shipping the same path. Provide the npm scripts `dev`, `build`, `typecheck`, `lint`, `test` and `e2e`,
+   and `eslint.security.mjs` (copy one of the existing packs' files, adjusting its `ignores`).
 2. Serve the API on the same origin (`/api`, `/healthz`, `/readyz` go to the backend) and send the same
    security headers as `frontend-react-vite/nginx.conf`.
 3. Ship a Dockerfile that listens on 8080 as a non-root user with a `HEALTHCHECK`, and works with a

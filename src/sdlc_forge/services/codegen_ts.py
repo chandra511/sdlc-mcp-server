@@ -216,6 +216,21 @@ def _links(ent: DataEntity, by_name: dict[str, DataEntity]) -> list[dict[str, An
     ]
 
 
+def _backlinks(ent: DataEntity, by_name: dict[str, DataEntity]) -> list[dict[str, Any]]:
+    """The other side of many-to-many relations declared elsewhere: shown on detail pages, never edited here."""
+    return [
+        {
+            "name": inv["ids_field"],
+            "label": humanize(inv["name"]),
+            "type": "references",
+            "required": False,
+            "nullable": False,
+            "reference": {"entity": inv["source"]},
+        }
+        for inv in datamodel.m2m_inverse(ent, by_name)
+    ]
+
+
 def build_meta(
     entities: list[DataEntity], endpoints: list[ApiEndpoint], auth: bool, default_role: str | None
 ) -> dict[str, Any]:
@@ -243,7 +258,7 @@ def build_meta(
         detail = [
             _field(c, ent, by_name, for_form=False, current_user_targets=current_user_targets)
             for c in visible
-        ] + copy.deepcopy(links)
+        ] + copy.deepcopy(links + _backlinks(ent, by_name))
         create = [
             _field(c, ent, by_name, for_form=True, current_user_targets=current_user_targets)
             for c in writable
