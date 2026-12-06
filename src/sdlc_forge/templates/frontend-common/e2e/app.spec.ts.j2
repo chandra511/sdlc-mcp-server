@@ -73,7 +73,7 @@ test("sign up, browse and create through the UI", async ({ page }) => {
     }
     for (const f of e.createFields.filter((x) => !x.reference?.currentUser)) await fill(page, f);
     await page.getByRole("button", { name: "Create" }).click();
-    await expect(page.getByRole("alert")).toHaveCount(0);
+    await expect({{ e2e_alerts }}).toHaveCount(0);
     await expect(page.getByRole("heading", { name: new RegExp(e.label) }).first()).toBeVisible();
     await expect(page).not.toHaveURL(/\/new$/);
   }

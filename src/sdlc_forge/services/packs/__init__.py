@@ -1,8 +1,8 @@
 """Stack packs: the generated frameworks SDLC Forge can build a project with.
 
 A stack preset (services.projects.STACK_PRESETS) names a backend framework and a frontend framework; the
-framework is stored in project.stack and selects the pack here. See base.BackendPack for the interface and
-docs/stack-packs.md for how to add a pack.
+frameworks are stored in project.stack and select the packs here. See base.BackendPack and
+frontend_base.FrontendPack for the interfaces and docs/stack-packs.md for how to add a pack.
 """
 
 from __future__ import annotations
@@ -15,17 +15,26 @@ from sdlc_forge.services.packs.base import BackendPack, CiProfile, Command, Desi
 from sdlc_forge.services.packs.django import DjangoPack
 from sdlc_forge.services.packs.express import ExpressPack
 from sdlc_forge.services.packs.fastapi import FastApiPack
+from sdlc_forge.services.packs.frontend_base import FrontendDesign, FrontendPack
+from sdlc_forge.services.packs.nextjs import NextJsPack
+from sdlc_forge.services.packs.react_vite import ReactVitePack
 
 __all__ = [
     "BACKEND_PACKS",
     "DEFAULT_BACKEND",
+    "DEFAULT_FRONTEND",
+    "FRONTEND_PACKS",
     "BackendPack",
     "CiProfile",
     "Command",
     "Design",
+    "FrontendDesign",
+    "FrontendPack",
     "GovernanceMarker",
     "ToolRun",
     "backend_pack",
+    "frontend_pack",
+    "frontend_pack_for_framework",
     "pack_for_framework",
 ]
 
@@ -44,3 +53,21 @@ def backend_pack(project: Project) -> BackendPack:
     """The backend pack a project was created with (projects created before packs existed use FastAPI)."""
     stack: dict[str, Any] = project.stack or {}
     return pack_for_framework((stack.get("backend") or {}).get("framework"))
+
+
+FRONTEND_PACKS: dict[str, FrontendPack] = {p.framework: p for p in (ReactVitePack(), NextJsPack())}
+DEFAULT_FRONTEND = "react"
+
+
+def frontend_pack_for_framework(framework: str | None) -> FrontendPack:
+    key = framework or DEFAULT_FRONTEND
+    for p in FRONTEND_PACKS.values():
+        if key in (p.framework, p.scaffold_name):
+            return p
+    raise SDLCError(f"no frontend pack for framework {key!r}; available: {', '.join(FRONTEND_PACKS)}")
+
+
+def frontend_pack(project: Project) -> FrontendPack:
+    """The frontend pack a project was created with (API-only presets and older projects use React)."""
+    stack: dict[str, Any] = project.stack or {}
+    return frontend_pack_for_framework((stack.get("frontend") or {}).get("framework"))

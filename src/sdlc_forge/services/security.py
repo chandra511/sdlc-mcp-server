@@ -140,6 +140,7 @@ _SKIP_DIRS = {
     "venv",
     "node_modules",
     "dist",
+    ".next",
     "build",
     "coverage",
     "playwright-report",

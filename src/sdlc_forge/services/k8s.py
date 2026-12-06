@@ -243,7 +243,8 @@ def manifests(
             "spec": {"selector": _labels(project, "backend"), "ports": [{"port": 8000, "targetPort": 8000}]},
         },
     ]
-    entry, entry_port = ("frontend", 8080) if has_frontend else ("backend", 8000)
+    fp = packs.frontend_pack(project)
+    entry, entry_port = ("frontend", fp.container_port) if has_frontend else ("backend", 8000)
     if has_frontend:
         docs.append(
             _deployment(
@@ -252,10 +253,12 @@ def manifests(
                 "frontend",
                 image.replace("COMPONENT", "frontend"),
                 cfg["replicas"],
-                8080,
+                fp.container_port,
                 None,
-                probe_path=("/", "/"),
-                uid=101,
+                probe_path=fp.probe_paths,
+                uid=fp.container_uid,
+                env=fp.container_env("http://backend:8000"),
+                writable=fp.container_writable,
             )
         )
     docs.append(
@@ -286,7 +289,10 @@ def _deployment(
     *,
     probe_path: tuple[str, str],
     uid: int,
+    env: dict[str, str] | None = None,
+    writable: tuple[str, ...] = ("/tmp",),  # noqa: S108 - paths inside the container
 ) -> dict[str, Any]:
+    volumes = ["tmp" if path == "/tmp" else f"writable-{i}" for i, path in enumerate(writable)]  # noqa: S108
     container: dict[str, Any] = {
         "name": component,
         "image": image,
@@ -299,11 +305,13 @@ def _deployment(
             "initialDelaySeconds": 10,
         },
         "securityContext": _hardened(uid),
-        "volumeMounts": [{"name": "tmp", "mountPath": "/tmp"}],  # noqa: S108 - an emptyDir inside the pod
+        "volumeMounts": [{"name": n, "mountPath": path} for n, path in zip(volumes, writable, strict=True)],
         "resources": {"requests": {"cpu": "50m", "memory": "64Mi"}, "limits": {"memory": "512Mi"}},
     }
     if env_from:
         container["envFrom"] = env_from
+    if env:
+        container["env"] = [{"name": k, "value": v} for k, v in env.items()]
     return {
         "apiVersion": "apps/v1",
         "kind": "Deployment",
@@ -316,7 +324,7 @@ def _deployment(
                 "metadata": {"labels": _labels(project, component)},
                 "spec": {
                     "containers": [container],
-                    "volumes": [{"name": "tmp", "emptyDir": {}}],
+                    "volumes": [{"name": n, "emptyDir": {}} for n in volumes],
                     "automountServiceAccountToken": False,
                 },
             },
