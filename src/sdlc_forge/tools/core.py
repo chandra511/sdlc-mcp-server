@@ -53,7 +53,7 @@ PREREQS: tuple[Prereq, ...] = (
     Prereq("gh", ("gh", "--version"), False, "GitHub pull requests and releases"),
     Prereq("kubectl", ("kubectl", "version", "--client=true"), False, "Kubernetes deploys"),
     Prereq("helm", ("helm", "version", "--short"), False, "Helm charts"),
-    Prereq("trivy", ("trivy", "--version"), False, "container and dependency scanning"),
+    Prereq("trivy", ("trivy", "--version"), False, "container scanning (else its Docker image)"),
     Prereq("gitleaks", ("gitleaks", "version"), False, "secret scanning"),
     Prereq("actionlint", ("actionlint", "--version"), False, "GitHub Actions validation"),
 )

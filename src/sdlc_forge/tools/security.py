@@ -153,7 +153,8 @@ def register_scans(app: App) -> None:
 
     @ts.tool("security", title="Scan a container image")
     async def container_scan(project: str, image: str) -> dict[str, Any]:
-        """Scan a built image for vulnerable OS and language packages with trivy (must be installed)."""
+        """Scan a built image for vulnerable OS and language packages with trivy: the installed binary, or
+        its pinned image run through Docker. Findings at or above the policy's severity block."""
         with app.db.session() as s:
             return await sec.container_scan(
                 s, app.workspace, app.runner, get_project(s, project), image=image, threshold=threshold

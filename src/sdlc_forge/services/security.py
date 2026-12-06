@@ -1,5 +1,6 @@
 """Security scans: SAST (bandit), dependency audits (pip-audit, npm audit), secret scanning (built in),
-SBOM (CycloneDX, built in), HTTP security headers (built in), container scanning (trivy, when installed)."""
+SBOM (CycloneDX, built in), HTTP security headers (built in), container scanning (trivy: the installed binary,
+otherwise its pinned image through Docker)."""
 
 from __future__ import annotations
 
@@ -487,24 +488,58 @@ def headers_check(s: Session, project: Project, *, url: str, expect_html: bool) 
 # ---- containers ---------------------------------------------------------------------------------------
 
 
+def trivy_command(args: list[str], out_dir: Path, out_name: str) -> list[str]:
+    """trivy ``args`` writing its report to ``out_dir/out_name``: the installed binary, or the same pinned
+    image the generated CI pipelines use, run through Docker with the Docker socket (so it scans images on
+    this machine), a cache volume for its vulnerability database and ``out_dir`` mounted for the report.
+    The report goes to a file because it is often larger than the runner keeps of a command's output."""
+    if shutil.which("trivy"):
+        return ["trivy", *args, "--output", str(out_dir / out_name)]
+    if shutil.which("docker"):
+        from sdlc_forge.services.cicd import TRIVY_IMAGE
+
+        return [
+            "docker",
+            "run",
+            "--rm",
+            "-v",
+            "/var/run/docker.sock:/var/run/docker.sock",
+            "-v",
+            "sdlc-forge-trivy-cache:/root/.cache",
+            "-v",
+            f"{out_dir}:/out",
+            TRIVY_IMAGE,
+            *args,
+            "--output",
+            f"/out/{out_name}",
+        ]
+    raise SDLCError(
+        "container scanning needs trivy (https://trivy.dev/latest/getting-started/installation/) or Docker "
+        "(to run its image)"
+    )
+
+
 async def container_scan(
     s: Session, workspace: Workspace, runner: Runner, project: Project, *, image: str, threshold: str
 ) -> dict[str, Any]:
     if not re.fullmatch(r"[\w./:@-]{1,200}", image):
         raise SDLCError("image must be a name like myapp-backend:1.2.0")
-    if shutil.which("trivy") is None:
-        raise SDLCError(
-            "trivy is not installed (https://trivy.dev/latest/getting-started/installation/). "
-            "Container scanning becomes part of the pipeline in Phase 6."
-        )
-    res = await runner.run(
-        ["trivy", "image", "--format", "json", "--quiet", image],
-        cwd=workspace.project_dir(project.slug),
-        timeout=1800,
-    )
+    out_dir = workspace.project_path(project.slug, ".sdlc/tmp")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    report = out_dir / f"trivy-{uuid.uuid4().hex[:12]}.json"
     try:
-        data = json.loads(res.stdout or "{}")
-    except ValueError:
+        res = await runner.run(
+            trivy_command(["image", "--format", "json", "--quiet", image], out_dir, report.name),
+            cwd=workspace.project_dir(project.slug),
+            timeout=1800,
+        )
+        try:
+            data = json.loads(report.read_text(encoding="utf-8")) if res.ok and report.is_file() else None
+        except ValueError:
+            data = None
+    finally:
+        report.unlink(missing_ok=True)
+    if not isinstance(data, dict):
         return {"ok": False, **be._brief(res)}
     items = []
     for result in data.get("Results", []):
