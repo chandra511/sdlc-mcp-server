@@ -203,8 +203,11 @@ def register(app: App) -> None:
     def backup_schedule(
         project: str, env: str = "prod", interval_hours: int = 24, keep_days: int = 14
     ) -> dict[str, Any]:
-        """Generate a backup sidecar (deploy/compose.backup.yaml) that pg_dumps the environment database every
-        interval_hours into .sdlc/backups/ and deletes dumps older than keep_days. Start it with backup_up."""
+        """Schedule a pg_dump of the environment database every interval_hours, deleting dumps older than
+        keep_days. compose: a sidecar (deploy/compose.backup.yaml) writing into .sdlc/backups/; ssh-vm: the
+        same sidecar on the host (dumps in its remote folder); k8s/knative: a CronJob writing to a
+        PersistentVolumeClaim (interval_hours divides 24 or is whole days). With offsite_configure, dumps are
+        also copied off-site when the target can reach the bucket. Start it with backup_up."""
         with app.db.session() as s:
             return ops.backup_schedule(
                 s, app.workspace, get_project(s, project), env, interval_hours, keep_days
@@ -212,7 +215,8 @@ def register(app: App) -> None:
 
     @ts.tool("ops", title="Start scheduled backups")
     async def backup_up(project: str, env: str = "prod") -> dict[str, Any]:
-        """Start the backup sidecar next to a running environment (first dump straight away)."""
+        """Start the scheduled backups next to a running environment (the sidecar, or the CronJob on
+        Kubernetes), with a first dump straight away."""
         with app.db.session() as s:
             return await ops.stack(
                 s, vault, app.workspace, app.runner, get_project(s, project), env, "backup", "up"
@@ -220,7 +224,7 @@ def register(app: App) -> None:
 
     @ts.tool("ops", title="Stop scheduled backups")
     async def backup_down(project: str, env: str = "prod") -> dict[str, Any]:
-        """Stop the backup sidecar (existing dumps are kept)."""
+        """Stop the scheduled backups (the sidecar, or the CronJob on Kubernetes). Existing dumps are kept."""
         with app.db.session() as s:
             return await ops.stack(
                 s, vault, app.workspace, app.runner, get_project(s, project), env, "backup", "down"
