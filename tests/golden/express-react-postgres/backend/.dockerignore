@@ -1,0 +1,9 @@
+node_modules
+dist
+coverage
+tests
+.env
+.env.*
+*.db
+*.db-journal
+junit.xml

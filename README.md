@@ -890,13 +890,37 @@ the Playwright e2e passes against the production build and the live backend, and
 compose provider (healthy services, smoke test green, no header findings, nonce-based CSP).
 
 ### Resources and prompts
-Resources: `sdlc://server/info`, `sdlc://standards`, `sdlc://standards/{topic}` (definition-of-done,
-git-workflow, severity-matrix, code-review-checklist), `sdlc://projects`, and per project
-`sdlc://projects/{slug}/status | requirements | backlog | sprints | traceability | gates | prd |
-architecture | openapi | erd | threats`, and `sdlc://projects/{slug}/adr/{number}`.
+Resources:
+- Server and company process: `sdlc://server/info`, `sdlc://standards`, `sdlc://standards/{topic}`
+  (definition-of-done, git-workflow, severity-matrix, code-review-checklist), `sdlc://playbooks` and
+  `sdlc://playbooks/{name}` (new-project, new-feature, hotfix, incident, release).
+- Templates: `sdlc://templates` (backend and frontend packs, template directories, stack presets) and
+  `sdlc://templates/{pack}` (the files of one template directory and the variables they use).
+- Per project: `sdlc://projects`, `sdlc://projects/{slug}/status | requirements | backlog | sprints |
+  traceability | gates | prd | architecture | openapi | erd | threats`, `.../adr/{number}`, and the quality
+  and delivery evidence: `.../tests/latest` (latest run per kind, trends, flaky candidates),
+  `.../security/findings` (most severe first, with triage status), `.../environments/{env}` (configuration,
+  secret names and fingerprints but never values, recent deployments) and `.../releases/{version}` (status,
+  approval, artifacts, gate evidence, changelog and notes).
+- A resource that cannot be read (unknown project, release, template or playbook) returns the reason.
 
-Prompts: `getting_started`, `kickoff_interview`, `write_prd`, `write_user_stories`, `plan_sprint`,
-`design_architecture`, `write_adr`, `design_data_model`, `design_api`, `design_review`.
+Change events: after a state-changing tool succeeds, the server publishes `ResourceUpdated` for the
+resources it changed, over `subscriptions/listen` (MCP 2026-07-28). For example `deploy`, `rollback`,
+`env_up` and `config_set` update `.../environments/{env}`; `promote` updates both environments; release tools
+update `.../releases/{version}`; test tools update `.../tests/latest`; scanners and `finding_triage` update
+`.../security/findings`; all of them update `.../status`. A call that only asked for confirmation sends nothing.
+
+Prompts (guided workflows that name the tools to call, in order):
+- Plan and design: `getting_started`, `kickoff_interview`, `write_prd`, `write_user_stories`,
+  `refine_backlog`, `plan_sprint`, `design_architecture`, `write_adr`, `design_data_model`, `design_api`,
+  `design_review`.
+- Build and test: `implement_story` (branch -> code -> tests -> lint -> commit -> PR), `code_review`,
+  `write_tests`, `triage_defect`, `security_review`.
+- Release and operate: `plan_release`, `release_readiness_review`, `incident_response`, `write_postmortem`,
+  `client_handover`.
+
+Every prompt leaves approvals, gate overrides and production changes to the user.
+`tests/integration/test_resources_prompts.py` checks that each prompt names only real tools and resources.
 
 ## Setup
 
@@ -920,11 +944,14 @@ python -m venv .venv
   "mcpServers": {
     "sdlc-forge": {
       "command": "D:\\My_reaL_PROJECTS\\sdlc-mcp-server\\.venv\\Scripts\\sdlc-forge.exe",
-      "args": ["serve", "--config", "D:\\My_reaL_PROJECTS\\sdlc-mcp-server\\sdlc-forge.toml"]
+      "args": ["serve", "--config", "C:\\Users\\<you>\\.sdlc-forge\\sdlc-forge.toml"]
     }
   }
 }
 ```
+Point `--config` at the file the live service uses (`~/.sdlc-forge/sdlc-forge.toml`, written by
+`scripts/service.py install`), so every client sees the same workspace and projects. The
+repository's `sdlc-forge.toml` is a development config with its own workspace.
 
 ### HTTP transport
 
@@ -938,7 +965,7 @@ can also come from a file (`http_token_file`), and `serve --log-file` writes a r
 ### Live service
 
 ```powershell
-.venv\Scripts\python scriptsorge-setup.py               # Gitea + Actions runner (Docker)
+.venv\Scripts\python scripts\forge-setup.py            # Gitea + Actions runner (Docker)
 .venv\Scripts\python scripts\service.py install            # SDLC Forge at logon, restarted on failure
 .venv\Scripts\python scripts\service.py mcp-json D:\work  # .mcp.json for project-scoped MCP clients
 ```
@@ -951,3 +978,13 @@ See [docs/going-live.md](docs/going-live.md).
 .venv\Scripts\ruff check src tests
 .venv\Scripts\mypy
 ```
+
+- **Golden template tests:** `tests/integration/test_golden_templates.py` generates the backend and frontend
+  of four presets (FastAPI, Django and Express with React, and FastAPI with Next.js) from one fixed design
+  and compares every file with `tests/golden/<preset>/`. After an intended template change, refresh the
+  snapshots and review their diff before committing:
+  `$env:SDLC_UPDATE_GOLDEN = "1"; .venv\Scripts\python -m pytest tests/integration/test_golden_templates.py`.
+  The snapshots are data: pytest and ruff skip `tests/golden`.
+- **CI:** `.gitea/workflows/ci.yml` runs on the self-hosted Gitea Actions runner (Ubuntu 24.04 job image):
+  ruff and mypy, then the test suite on Python 3.11, 3.12 and 3.13. Windows is covered by running the suite
+  locally.

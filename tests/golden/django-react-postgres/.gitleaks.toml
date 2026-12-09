@@ -1,0 +1,7 @@
+# Created by SDLC Forge; yours to edit.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "SDLC Forge bookkeeping: content hashes of generated files, not secrets"
+paths = ['''^\.sdlc/generated\.json$''']

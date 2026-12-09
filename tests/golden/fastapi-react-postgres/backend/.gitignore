@@ -1,0 +1,7 @@
+.venv/
+.env
+*.db
+*.db-journal
+.pytest_cache/
+.coverage
+htmlcov/

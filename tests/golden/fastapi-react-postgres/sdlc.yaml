@@ -1,0 +1,35 @@
+sdlc_forge: 1
+project:
+  slug: bakery
+  name: Bakery
+  methodology: scrum
+stack:
+  preset: fastapi-react-postgres
+  backend:
+    framework: fastapi
+    language: python
+    orm: sqlalchemy
+    migrations: alembic
+  frontend:
+    framework: react
+    bundler: vite
+    language: typescript
+  database:
+    engine: postgresql
+environments:
+- name: dev
+  provider: compose
+  protected: false
+  promotion_order: 0
+- name: staging
+  provider: compose
+  protected: false
+  promotion_order: 1
+- name: prod
+  provider: compose
+  protected: true
+  promotion_order: 2
+branch_strategy: github-flow
+gates:
+  overrides: {}
+scripts: {}

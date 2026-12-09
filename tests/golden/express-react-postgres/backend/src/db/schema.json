@@ -1,0 +1,213 @@
+{
+  "tables": [
+    {
+      "name": "users",
+      "columns": [
+        {
+          "name": "id",
+          "type": "increments"
+        },
+        {
+          "name": "email",
+          "type": "string",
+          "length": 320,
+          "nullable": false,
+          "unique": true
+        },
+        {
+          "name": "password_hash",
+          "type": "string",
+          "length": 255,
+          "nullable": false
+        },
+        {
+          "name": "full_name",
+          "type": "string",
+          "length": 120,
+          "nullable": false
+        },
+        {
+          "name": "role",
+          "type": "enum",
+          "values": [
+            "customer",
+            "staff"
+          ],
+          "nullable": false,
+          "default": "customer"
+        },
+        {
+          "name": "is_active",
+          "type": "boolean",
+          "nullable": false,
+          "default": true
+        },
+        {
+          "name": "created_at",
+          "type": "datetime",
+          "nullable": false
+        },
+        {
+          "name": "updated_at",
+          "type": "datetime",
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "products",
+      "columns": [
+        {
+          "name": "id",
+          "type": "increments"
+        },
+        {
+          "name": "name",
+          "type": "string",
+          "length": 120,
+          "nullable": false,
+          "unique": true
+        },
+        {
+          "name": "price",
+          "type": "decimal",
+          "precision": 10,
+          "scale": 2,
+          "nullable": false
+        },
+        {
+          "name": "created_at",
+          "type": "datetime",
+          "nullable": false
+        },
+        {
+          "name": "updated_at",
+          "type": "datetime",
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "orders",
+      "columns": [
+        {
+          "name": "id",
+          "type": "increments"
+        },
+        {
+          "name": "status",
+          "type": "enum",
+          "values": [
+            "new",
+            "paid"
+          ],
+          "nullable": false,
+          "default": "new"
+        },
+        {
+          "name": "quantity",
+          "type": "integer",
+          "nullable": false
+        },
+        {
+          "name": "note",
+          "type": "text",
+          "nullable": true
+        },
+        {
+          "name": "customer_id",
+          "type": "integer",
+          "nullable": false,
+          "index": true,
+          "references": {
+            "table": "users",
+            "column": "id",
+            "onDelete": "CASCADE"
+          }
+        },
+        {
+          "name": "product_id",
+          "type": "integer",
+          "nullable": false,
+          "index": true,
+          "references": {
+            "table": "products",
+            "column": "id",
+            "onDelete": "RESTRICT"
+          }
+        },
+        {
+          "name": "created_at",
+          "type": "datetime",
+          "nullable": false
+        },
+        {
+          "name": "updated_at",
+          "type": "datetime",
+          "nullable": false
+        },
+        {
+          "name": "deleted_at",
+          "type": "datetime",
+          "nullable": true
+        }
+      ]
+    },
+    {
+      "name": "tags",
+      "columns": [
+        {
+          "name": "id",
+          "type": "uuid",
+          "primary": true
+        },
+        {
+          "name": "label",
+          "type": "string",
+          "length": 40,
+          "nullable": false
+        },
+        {
+          "name": "created_at",
+          "type": "datetime",
+          "nullable": false
+        },
+        {
+          "name": "updated_at",
+          "type": "datetime",
+          "nullable": false
+        }
+      ]
+    },
+    {
+      "name": "tags_products",
+      "columns": [
+        {
+          "name": "tag_id",
+          "type": "uuid",
+          "nullable": false,
+          "references": {
+            "table": "tags",
+            "column": "id",
+            "onDelete": "CASCADE"
+          }
+        },
+        {
+          "name": "product_id",
+          "type": "integer",
+          "nullable": false,
+          "index": true,
+          "references": {
+            "table": "products",
+            "column": "id",
+            "onDelete": "CASCADE"
+          }
+        }
+      ],
+      "primary": [
+        "tag_id",
+        "product_id"
+      ]
+    }
+  ]
+}

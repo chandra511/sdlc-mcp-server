@@ -1,0 +1,568 @@
+{
+  "entities": [
+    {
+      "name": "Order",
+      "label": "Order",
+      "plural": "Orders",
+      "route": "/orders",
+      "idType": "integer",
+      "titleField": "status",
+      "listFields": [
+        {
+          "name": "id",
+          "label": "ID",
+          "type": "integer",
+          "required": false,
+          "nullable": false,
+          "unique": true
+        },
+        {
+          "name": "status",
+          "label": "Status",
+          "type": "enum",
+          "required": false,
+          "nullable": false,
+          "enumValues": [
+            "new",
+            "paid"
+          ],
+          "defaultValue": "new"
+        },
+        {
+          "name": "quantity",
+          "label": "Quantity",
+          "type": "integer",
+          "required": true,
+          "nullable": false
+        },
+        {
+          "name": "customer_id",
+          "label": "Customer",
+          "type": "reference",
+          "required": true,
+          "nullable": false,
+          "reference": {
+            "entity": "User"
+          }
+        },
+        {
+          "name": "product_id",
+          "label": "Product",
+          "type": "reference",
+          "required": true,
+          "nullable": false,
+          "reference": {
+            "entity": "Product"
+          }
+        },
+        {
+          "name": "created_at",
+          "label": "Created at",
+          "type": "datetime",
+          "required": false,
+          "nullable": false
+        }
+      ],
+      "detailFields": [
+        {
+          "name": "id",
+          "label": "ID",
+          "type": "integer",
+          "required": false,
+          "nullable": false,
+          "unique": true
+        },
+        {
+          "name": "status",
+          "label": "Status",
+          "type": "enum",
+          "required": false,
+          "nullable": false,
+          "enumValues": [
+            "new",
+            "paid"
+          ],
+          "defaultValue": "new"
+        },
+        {
+          "name": "quantity",
+          "label": "Quantity",
+          "type": "integer",
+          "required": true,
+          "nullable": false
+        },
+        {
+          "name": "note",
+          "label": "Note",
+          "type": "text",
+          "required": false,
+          "nullable": true
+        },
+        {
+          "name": "customer_id",
+          "label": "Customer",
+          "type": "reference",
+          "required": true,
+          "nullable": false,
+          "reference": {
+            "entity": "User"
+          }
+        },
+        {
+          "name": "product_id",
+          "label": "Product",
+          "type": "reference",
+          "required": true,
+          "nullable": false,
+          "reference": {
+            "entity": "Product"
+          }
+        },
+        {
+          "name": "created_at",
+          "label": "Created at",
+          "type": "datetime",
+          "required": false,
+          "nullable": false
+        },
+        {
+          "name": "updated_at",
+          "label": "Updated at",
+          "type": "datetime",
+          "required": false,
+          "nullable": false
+        },
+        {
+          "name": "deleted_at",
+          "label": "Deleted at",
+          "type": "datetime",
+          "required": false,
+          "nullable": true
+        }
+      ],
+      "createFields": [
+        {
+          "name": "status",
+          "label": "Status",
+          "type": "enum",
+          "required": false,
+          "nullable": false,
+          "enumValues": [
+            "new",
+            "paid"
+          ],
+          "defaultValue": "new"
+        },
+        {
+          "name": "quantity",
+          "label": "Quantity",
+          "type": "integer",
+          "required": true,
+          "nullable": false
+        },
+        {
+          "name": "note",
+          "label": "Note",
+          "type": "text",
+          "required": false,
+          "nullable": true
+        },
+        {
+          "name": "customer_id",
+          "label": "Customer",
+          "type": "reference",
+          "required": true,
+          "nullable": false,
+          "reference": {
+            "entity": "User",
+            "currentUser": true
+          }
+        },
+        {
+          "name": "product_id",
+          "label": "Product",
+          "type": "reference",
+          "required": true,
+          "nullable": false,
+          "reference": {
+            "entity": "Product"
+          }
+        }
+      ],
+      "updateFields": [
+        {
+          "name": "status",
+          "label": "Status",
+          "type": "enum",
+          "required": false,
+          "nullable": false,
+          "enumValues": [
+            "new",
+            "paid"
+          ],
+          "defaultValue": "new"
+        },
+        {
+          "name": "quantity",
+          "label": "Quantity",
+          "type": "integer",
+          "required": true,
+          "nullable": false
+        },
+        {
+          "name": "note",
+          "label": "Note",
+          "type": "text",
+          "required": false,
+          "nullable": true
+        },
+        {
+          "name": "product_id",
+          "label": "Product",
+          "type": "reference",
+          "required": true,
+          "nullable": false,
+          "reference": {
+            "entity": "Product"
+          }
+        }
+      ],
+      "ops": {
+        "list": {
+          "auth": true,
+          "roles": [],
+          "operationId": "list_orders"
+        },
+        "create": {
+          "auth": true,
+          "roles": [],
+          "operationId": "create_order"
+        },
+        "get": {
+          "auth": true,
+          "roles": [],
+          "operationId": "get_order"
+        },
+        "update": {
+          "auth": true,
+          "roles": [],
+          "operationId": "update_order"
+        },
+        "delete": {
+          "auth": true,
+          "roles": [],
+          "operationId": "delete_order"
+        }
+      }
+    },
+    {
+      "name": "Product",
+      "label": "Product",
+      "plural": "Products",
+      "route": "/products",
+      "idType": "integer",
+      "titleField": "name",
+      "listFields": [
+        {
+          "name": "id",
+          "label": "ID",
+          "type": "integer",
+          "required": false,
+          "nullable": false,
+          "unique": true
+        },
+        {
+          "name": "name",
+          "label": "Name",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "maxLength": 120,
+          "unique": true
+        },
+        {
+          "name": "price",
+          "label": "Price",
+          "type": "decimal",
+          "required": true,
+          "nullable": false
+        },
+        {
+          "name": "created_at",
+          "label": "Created at",
+          "type": "datetime",
+          "required": false,
+          "nullable": false
+        },
+        {
+          "name": "updated_at",
+          "label": "Updated at",
+          "type": "datetime",
+          "required": false,
+          "nullable": false
+        }
+      ],
+      "detailFields": [
+        {
+          "name": "id",
+          "label": "ID",
+          "type": "integer",
+          "required": false,
+          "nullable": false,
+          "unique": true
+        },
+        {
+          "name": "name",
+          "label": "Name",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "maxLength": 120,
+          "unique": true
+        },
+        {
+          "name": "price",
+          "label": "Price",
+          "type": "decimal",
+          "required": true,
+          "nullable": false
+        },
+        {
+          "name": "created_at",
+          "label": "Created at",
+          "type": "datetime",
+          "required": false,
+          "nullable": false
+        },
+        {
+          "name": "updated_at",
+          "label": "Updated at",
+          "type": "datetime",
+          "required": false,
+          "nullable": false
+        },
+        {
+          "name": "tag_ids",
+          "label": "Tags",
+          "type": "references",
+          "required": false,
+          "nullable": false,
+          "reference": {
+            "entity": "Tag"
+          }
+        }
+      ],
+      "createFields": [
+        {
+          "name": "name",
+          "label": "Name",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "maxLength": 120,
+          "unique": true
+        },
+        {
+          "name": "price",
+          "label": "Price",
+          "type": "decimal",
+          "required": true,
+          "nullable": false
+        }
+      ],
+      "updateFields": [
+        {
+          "name": "name",
+          "label": "Name",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "maxLength": 120,
+          "unique": true
+        },
+        {
+          "name": "price",
+          "label": "Price",
+          "type": "decimal",
+          "required": true,
+          "nullable": false
+        }
+      ],
+      "ops": {
+        "list": {
+          "auth": false,
+          "roles": [],
+          "operationId": "list_products"
+        },
+        "create": {
+          "auth": true,
+          "roles": [
+            "staff"
+          ],
+          "operationId": "create_product"
+        },
+        "get": {
+          "auth": false,
+          "roles": [],
+          "operationId": "get_product"
+        },
+        "delete": {
+          "auth": true,
+          "roles": [
+            "staff"
+          ],
+          "operationId": "delete_product"
+        }
+      }
+    },
+    {
+      "name": "Tag",
+      "label": "Tag",
+      "plural": "Tags",
+      "route": "/tags",
+      "idType": "uuid",
+      "titleField": "label",
+      "listFields": [
+        {
+          "name": "id",
+          "label": "ID",
+          "type": "uuid",
+          "required": false,
+          "nullable": false,
+          "unique": true
+        },
+        {
+          "name": "label",
+          "label": "Label",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "maxLength": 40
+        },
+        {
+          "name": "created_at",
+          "label": "Created at",
+          "type": "datetime",
+          "required": false,
+          "nullable": false
+        },
+        {
+          "name": "updated_at",
+          "label": "Updated at",
+          "type": "datetime",
+          "required": false,
+          "nullable": false
+        }
+      ],
+      "detailFields": [
+        {
+          "name": "id",
+          "label": "ID",
+          "type": "uuid",
+          "required": false,
+          "nullable": false,
+          "unique": true
+        },
+        {
+          "name": "label",
+          "label": "Label",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "maxLength": 40
+        },
+        {
+          "name": "created_at",
+          "label": "Created at",
+          "type": "datetime",
+          "required": false,
+          "nullable": false
+        },
+        {
+          "name": "updated_at",
+          "label": "Updated at",
+          "type": "datetime",
+          "required": false,
+          "nullable": false
+        },
+        {
+          "name": "product_ids",
+          "label": "Products",
+          "type": "references",
+          "required": false,
+          "nullable": false,
+          "reference": {
+            "entity": "Product"
+          }
+        }
+      ],
+      "createFields": [
+        {
+          "name": "label",
+          "label": "Label",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "maxLength": 40
+        },
+        {
+          "name": "product_ids",
+          "label": "Products",
+          "type": "references",
+          "required": false,
+          "nullable": false,
+          "reference": {
+            "entity": "Product"
+          }
+        }
+      ],
+      "updateFields": [
+        {
+          "name": "label",
+          "label": "Label",
+          "type": "string",
+          "required": true,
+          "nullable": false,
+          "maxLength": 40
+        },
+        {
+          "name": "product_ids",
+          "label": "Products",
+          "type": "references",
+          "required": false,
+          "nullable": false,
+          "reference": {
+            "entity": "Product"
+          }
+        }
+      ],
+      "ops": {
+        "list": {
+          "auth": true,
+          "roles": [],
+          "operationId": "list_tags"
+        },
+        "create": {
+          "auth": true,
+          "roles": [],
+          "operationId": "create_tag"
+        },
+        "get": {
+          "auth": true,
+          "roles": [],
+          "operationId": "get_tag"
+        },
+        "update": {
+          "auth": true,
+          "roles": [],
+          "operationId": "update_tag"
+        },
+        "delete": {
+          "auth": true,
+          "roles": [],
+          "operationId": "delete_tag"
+        }
+      }
+    }
+  ]
+}

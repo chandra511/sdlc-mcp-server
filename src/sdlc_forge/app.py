@@ -6,9 +6,11 @@ import logging
 from dataclasses import dataclass
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.subscriptions import InMemorySubscriptionBus
 
 from sdlc_forge import SERVER_NAME, __version__
 from sdlc_forge.config import Settings
+from sdlc_forge.core import notify
 from sdlc_forge.core.audit import AuditLog
 from sdlc_forge.core.confirm import ConfirmationRequest, ConfirmationService
 from sdlc_forge.core.jobs import JobManager
@@ -82,6 +84,7 @@ def build_app(settings: Settings) -> App:
         required_actions=settings.policy.require_confirmation,
     )
     runner = Runner(workspace, settings.runner, redactor, settings.logs_dir)
+    bus = InMemorySubscriptionBus()  # resource-updated events for subscriptions/listen
     server = MCPServer(
         name=SERVER_NAME,
         title="SDLC Forge",
@@ -89,7 +92,8 @@ def build_app(settings: Settings) -> App:
         version=__version__,
         instructions=INSTRUCTIONS,
         log_level=settings.log_level,
-        middleware=[audit.middleware()],
+        middleware=[audit.middleware(), notify.middleware(bus)],
+        subscriptions=bus,
     )
     toolsets = ToolsetManager(server)
     procs = ProcessManager(runner, settings.logs_dir)

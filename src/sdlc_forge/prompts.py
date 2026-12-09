@@ -214,3 +214,201 @@ Then:
    If it passes and the user agrees, `lifecycle_advance` to 'implementation'.
 {_CONFIRM_RULE}
 """
+
+    # ---- implementation and testing ------------------------------------------------------------------
+    @server.prompt(name="refine_backlog", title="Refine the backlog")
+    def refine_backlog(project: str) -> str:
+        """Groom the backlog: split, clarify, estimate and order stories until the next sprint is ready."""
+        return f"""Refine the backlog of project `{project}`.
+
+1. Read `sdlc://projects/{project}/backlog` and `sdlc://projects/{project}/traceability`.
+2. For each story that is not 'ready' (highest priority first):
+   - Split stories over 8 points into smaller vertical slices (`story_create`, then `story_update` the
+     original); every slice must still deliver something a user can see or test.
+   - Make acceptance criteria testable Gherkin; add the error cases that are missing.
+   - Re-estimate with `estimate_assist` as an anchor and agree the points with the user.
+   - Add missing tasks (`task_create`) and link requirement_keys.
+3. Ask the user for the order of the top stories; record it with `story_update`.
+4. Move stories that meet the Definition of Ready to 'ready'. Report what still blocks the rest.
+5. Stories the user no longer wants: ask before closing them, and record their reason.
+{_CONFIRM_RULE}
+"""
+
+    @server.prompt(name="implement_story", title="Implement a user story")
+    def implement_story(project: str, story_key: str) -> str:
+        """Branch -> code -> tests -> lint -> commit -> PR for one story, following the Definition of Done."""
+        return f"""Implement story {story_key} of project `{project}`.
+
+1. `story_get` for the statement, acceptance criteria and tasks. If it is not 'ready', stop and use
+   `refine_backlog` first. Read `sdlc://standards/definition-of-done` and `sdlc://standards/git-workflow`.
+2. `story_update` status 'in_progress'; `branch_create` with a feature branch named after the story.
+3. Design changes first: new fields or entities with `data_model_define`, endpoints with `api_design` /
+   `api_crud_design`. Then regenerate (`backend_generate`, `frontend_generate`) or extend
+   (`backend_add_resource`, `frontend_add_page`). Write custom logic in the service layer, never inside
+   generated regions.
+4. Schema changes: `db_migration_create`, then `db_migration_review`; resolve every destructive-change
+   warning with the user before going on.
+5. Tests: `test_cases_from_story` for acceptance-test stubs, implement them, then `backend_test` and
+   `frontend_test` (and `frontend_e2e` for user-facing flows) until green.
+6. Quality: `quality_format`, `quality_lint`, `quality_typecheck`; fix what they report.
+7. `git_diff` to review the change yourself, then `commit` (Conventional Commits, referencing {story_key}),
+   and `pr_create`. Mark tasks done with `task_update`.
+8. `story_update` status 'done' only when every Definition-of-Done check passes; fix the gaps it reports
+   instead of forcing.
+{_CONFIRM_RULE}
+"""
+
+    @server.prompt(name="code_review", title="Review a change")
+    def code_review_prompt(project: str, base: str = "main") -> str:
+        """Review the current branch against the base branch with the review checklist and the scanners."""
+        return f"""Review the changes of project `{project}` against `{base}`.
+
+1. Read `sdlc://standards/code-review-checklist`.
+2. `git_diff` against {base} to see the change, and `code_review` for the automated findings
+   (complexity, missing tests, risky patterns, generated regions edited by hand).
+3. `sast_scan` and `secret_scan` on the branch; `db_migration_review` if migrations changed.
+4. Check the change against the story's acceptance criteria (`story_get`): is each one covered by a test?
+5. Report findings grouped as: must fix (bugs, security, data loss), should fix (design, tests),
+   nits. Quote file and line for each. Do not rewrite the code unless the user asks you to.
+6. Approving a pull request is the user's decision; give a recommendation, not an approval.
+{_CONFIRM_RULE}
+"""
+
+    @server.prompt(name="write_tests", title="Write and run tests")
+    def write_tests(project: str, story_key: str = "") -> str:
+        """Fill test gaps: acceptance tests from stories; unit, API and e2e tests, to the coverage target."""
+        scope = f"Story {story_key} only." if story_key else "All stories in the current sprint."
+        return f"""Write tests for project `{project}`. {scope}
+
+1. `test_plan_generate` for the test strategy and the coverage target, and `test_report` for the current
+   state (failures, coverage, flaky candidates).
+2. For each story: `test_cases_from_story` writes acceptance-test stubs from its Gherkin criteria;
+   implement every stub (no skipped tests left behind).
+3. Add unit tests for service logic and edge cases (validation, permissions, empty and maximum inputs),
+   API tests for status codes and error bodies, and e2e tests for the main user journeys.
+4. Run `test_run` (or `backend_test` / `frontend_test` / `frontend_e2e`). For each real failure,
+   fix the code or the test; for a product bug, `defect_from_test_failure`.
+5. Repeat until green and coverage meets the policy, then `test_report` and summarise.
+{_CONFIRM_RULE}
+"""
+
+    @server.prompt(name="triage_defect", title="Triage a defect")
+    def triage_defect(project: str, defect_key: str = "") -> str:
+        """Reproduce, classify and route a defect using the severity matrix."""
+        target = f"defect {defect_key}" if defect_key else "every open, untriaged defect (`defect_list`)"
+        return f"""Triage {target} in project `{project}`.
+
+1. Read `sdlc://standards/severity-matrix`.
+2. Reproduce it: steps, expected vs actual, environment and version (`env_logs`, `test_report`).
+   If it cannot be reproduced, say so and ask the reporter for details instead of guessing.
+3. Set severity (S1-S4, by user impact) and priority (by urgency) with `defect_update`; link the story or
+   requirement it breaks.
+4. S1 in production: open an incident (`incident_response` prompt). S1/S2 block the
+   implementation -> testing gate.
+5. Propose the fix: a story in the current sprint, the backlog, or a hotfix (`hotfix_start`).
+   The user decides.
+{_CONFIRM_RULE}
+"""
+
+    @server.prompt(name="security_review", title="Run a security review")
+    def security_review_prompt(project: str) -> str:
+        """Run every scanner, triage the findings and check the OWASP ASVS controls."""
+        return f"""Run a security review of project `{project}`.
+
+1. Read `sdlc://projects/{project}/threats` and `sdlc://projects/{project}/security/findings`.
+2. Run the scanners: `sast_scan`, `dependency_audit`, `secret_scan`, `container_scan` (after images are
+   built), `sbom_generate`, `license_report`; on a running environment also `dast_scan` and
+   `security_headers_check`.
+3. `findings_list` by severity. For each critical/high finding: fix it, or explain why it does not apply.
+   A false positive or an accepted risk is the user's decision; record it with `finding_triage` and the
+   user's reason.
+4. `owasp_asvs_checklist`: go through the controls with the user and note the gaps.
+5. Check that every threat with score >= 12 has a mitigation that is actually in the code (`threat_list`).
+6. Summarise: what was fixed, what is accepted (and by whom), and what remains.
+{_CONFIRM_RULE}
+"""
+
+    # ---- release and operations ----------------------------------------------------------------------
+    @server.prompt(name="plan_release", title="Plan a release")
+    def plan_release(project: str) -> str:
+        """Decide the version and scope, cut a release candidate and prepare the notes."""
+        return f"""Plan the next release of project `{project}`.
+
+1. `release_list` for history and `sdlc://projects/{project}/status` for the phase and open items.
+2. `version_bump` (kind 'auto' reads Conventional Commits); confirm the version with the user.
+3. Agree the scope: done stories since the last release, fixed defects, and known issues (open S3/S4).
+4. `release_create`, then `release_candidate` to build and record the images.
+5. `release_notes` for users and for operators; review them with the user.
+6. Deploy the candidate to staging (`deploy`), then follow `release_readiness_review`.
+{_CONFIRM_RULE}
+"""
+
+    @server.prompt(name="release_readiness_review", title="Release readiness review")
+    def release_readiness_review(project: str, version: str) -> str:
+        """Check the staging -> release gate with real evidence before anyone approves the release."""
+        return f"""Check whether release {version} of project `{project}` is ready.
+
+1. Read `sdlc://projects/{project}/releases/{version}` and `sdlc://projects/{project}/environments/staging`.
+2. Evidence on staging: `env_health`, `smoke_test`, `perf_test` against the NFR targets, `dast_scan` with
+   no high findings, `sdlc://projects/{project}/tests/latest` green, `findings_list` with nothing open
+   at or above the policy threshold.
+3. `uat_checklist`: UAT sign-off is the client's; ask the user who signed off and when.
+4. `lifecycle_gates` for staging -> release; list every failing check with what fixes it.
+5. Present a go / no-go summary. Approving the release (`release_approve`) and publishing it
+   (`release_publish`) are the user's decisions: show them the evidence and wait.
+6. After publish: `promote` to prod (confirmation required), `env_health` and `smoke_test` on prod,
+   and roll back (`rollback`) if they fail.
+{_CONFIRM_RULE}
+"""
+
+    @server.prompt(name="incident_response", title="Respond to an incident")
+    def incident_response(project: str, symptom: str, env: str = "prod") -> str:
+        """Open an incident, mitigate first, find the cause, then fix and follow up."""
+        return f"""Respond to an incident in project `{project}` ({env}): "{symptom}".
+
+1. `incident_open` with a severity from `sdlc://standards/severity-matrix`; keep its timeline updated
+   with `incident_update` at every step (what you saw, what you did, the time).
+2. Assess: `env_health`, `env_logs`, `metrics_snapshot`, `deploy_history`. Did it start with a deploy?
+3. Mitigate first, investigate later: if the last deploy is the likely cause, propose `rollback` (prod
+   needs the user's confirmation). Scale, restart or disable a feature flag (`feature_flag_set`) only
+   with the user's agreement.
+4. When users are no longer affected, find the root cause in the logs and code. Fix it on a hotfix branch
+   (`hotfix_start`), with a regression test, through the normal review and release flow.
+5. `incident_resolve` with the cause and the fix, then the `write_postmortem` prompt.
+{_CONFIRM_RULE}
+"""
+
+    @server.prompt(name="write_postmortem", title="Write a postmortem")
+    def write_postmortem(project: str, incident_key: str) -> str:
+        """A blameless postmortem with timeline, root cause and tracked follow-up actions."""
+        return f"""Write the postmortem for incident {incident_key} in project `{project}`.
+
+1. `incident_list` and the incident's timeline; `deploy_history` and `slo_report` for its impact.
+2. `postmortem_generate` for the draft, then complete it with the user:
+   - Summary and impact (users affected, duration, SLO budget used).
+   - Timeline (detection, response, mitigation, resolution) with times.
+   - Root cause and contributing factors: blameless, about systems and process, never people.
+   - What went well, what went badly, where we were lucky.
+3. Action items: each one specific, with an owner and a due date. Track them as stories or defects
+   (`story_create` / `defect_create`) so they reach a sprint.
+4. Share the document path with the user.
+{_CONFIRM_RULE}
+"""
+
+    @server.prompt(name="client_handover", title="Hand the application over to the client")
+    def client_handover(project: str, version: str = "") -> str:
+        """Prepare and check the handover package: docs, runbooks, credentials process, support terms."""
+        which = f"release {version}" if version else "the latest published release"
+        return f"""Prepare the client handover of project `{project}` for {which}.
+
+1. Check the release -> maintenance gate (`lifecycle_gates`): prod healthy, monitoring and backups
+   configured. Fix gaps first (`observability_up`, `backup_schedule`, `dr_drill`).
+2. Documentation: `docs_generate` (user manual, runbook, operations guide), `api_docs_publish`,
+   `docs_site_build`, and `training_material` for the client's users and administrators.
+3. `compliance_checklist` and `maintenance_report`: open risks, dependencies to update, known issues.
+4. `handover_package`: review its contents with the user. Secrets are never put in the package; agree with
+   the user how credentials are handed over (their vault or a secure channel).
+5. Agree the support terms with the user (contacts, response times, warranty period) and add them.
+6. When the client accepts, and only then, `lifecycle_advance` to 'maintenance'.
+{_CONFIRM_RULE}
+"""

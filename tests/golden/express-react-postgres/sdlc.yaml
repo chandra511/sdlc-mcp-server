@@ -1,0 +1,35 @@
+sdlc_forge: 1
+project:
+  slug: bakery
+  name: Bakery
+  methodology: scrum
+stack:
+  preset: express-react-postgres
+  backend:
+    framework: express
+    language: typescript
+    orm: knex
+    migrations: knex
+  frontend:
+    framework: react
+    bundler: vite
+    language: typescript
+  database:
+    engine: postgresql
+environments:
+- name: dev
+  provider: compose
+  protected: false
+  promotion_order: 0
+- name: staging
+  provider: compose
+  protected: false
+  promotion_order: 1
+- name: prod
+  provider: compose
+  protected: true
+  promotion_order: 2
+branch_strategy: github-flow
+gates:
+  overrides: {}
+scripts: {}

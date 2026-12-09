@@ -34,11 +34,14 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["src"]
+# generated-app snapshots (tests/golden) contain their own test files; they are data, not this suite
+norecursedirs = ["tests/golden", ".*", "*.egg", "build", "dist", "node_modules", ".venv"]
 
 [tool.ruff]
 line-length = 110
 target-version = "py311"
 src = ["src", "tests"]
+extend-exclude = ["tests/golden"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF"]

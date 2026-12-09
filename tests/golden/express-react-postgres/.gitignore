@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+# Node
+node_modules/
+dist/
+coverage/
+# Secrets and local env files (never commit)
+.env
+.env.*
+!.env.example
+# Database dumps, exports and build outputs (may contain data)
+.sdlc/backups/
+.sdlc/exports/
+.sdlc/docs/
+*.dump
+site/
+handover/*.zip
+deploy/observability/alertmanager/*/secrets/
+.sdlc/reports/dast/
+.sdlc/ship/
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
