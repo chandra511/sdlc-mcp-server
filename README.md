@@ -986,5 +986,5 @@ See [docs/going-live.md](docs/going-live.md).
   `$env:SDLC_UPDATE_GOLDEN = "1"; .venv\Scripts\python -m pytest tests/integration/test_golden_templates.py`.
   The snapshots are data: pytest and ruff skip `tests/golden`.
 - **CI:** `.gitea/workflows/ci.yml` runs on the self-hosted Gitea Actions runner (Ubuntu 24.04 job image):
-  ruff and mypy, then the test suite on Python 3.11, 3.12 and 3.13. Windows is covered by running the suite
-  locally.
+  `ruff check`, `ruff format --check` and mypy, then the test suite on Python 3.11, 3.12 and 3.13. Windows
+  is covered by running the suite locally. Run `.venv\Scripts\ruff format src tests` before committing.
