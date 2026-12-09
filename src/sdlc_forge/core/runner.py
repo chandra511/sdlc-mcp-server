@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import shutil
 import signal
 import sys
@@ -299,7 +300,7 @@ _CMD_META = set('&|<>^%"\r\n!')
 
 def executable_key(name: str) -> str:
     """Normalise ``C:\\x\\npm.cmd`` / ``npm.exe`` / ``npm`` to ``npm``."""
-    base = os.path.basename(name).lower()
+    base = re.split(r"[\\/]", name)[-1].lower()  # both separators, whatever the host OS
     for ext in (".exe", ".cmd", ".bat", ".com"):
         if base.endswith(ext):
             return base[: -len(ext)]

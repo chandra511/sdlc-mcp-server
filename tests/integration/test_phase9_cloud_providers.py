@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import sys
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -395,7 +397,19 @@ async def test_ecr_login_token_never_reaches_the_log(app: App, fake: Path) -> No
 # ---- knative ---------------------------------------------------------------------------------------------
 
 
-async def test_knative_manifests_and_traffic_switch(app: App, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_knative_manifests_and_traffic_switch(
+    app: App, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # kubectl itself is faked below; the allow-list check only needs one on PATH (CI images have none).
+    # A .cmd stub would not do on Windows: the runner (rightly) refuses shell-unsafe arguments for .cmd files.
+    if shutil.which("kubectl") is None:
+        if sys.platform == "win32":
+            pytest.skip("kubectl is not installed")
+        stub = tmp_path / "kubectl-bin" / "kubectl"
+        stub.parent.mkdir()
+        stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        stub.chmod(0o755)
+        monkeypatch.setenv("PATH", str(stub.parent) + os.pathsep + os.environ.get("PATH", ""))
     async with Client(app.server) as c:
         slug = (await call(c, "project_create", name="Kn Demo", init_git=False))["slug"]
         await call(c, "env_create", project=slug, name="kn", provider="knative")
