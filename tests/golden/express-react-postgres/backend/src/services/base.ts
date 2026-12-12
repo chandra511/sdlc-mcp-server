@@ -2,6 +2,10 @@
 // Base CRUD service. Put business rules in the per-entity services (src/services/<entity>.ts) by
 // overriding the hooks: validateCreate, validateUpdate, afterCreate, beforeDelete.
 //
+// Business rules from the design (field rules, who may set a field, workflows, calculated fields, checks on
+// referenced records) are enforced on every create and update by src/core/rules.ts; workflow actions go
+// through transition().
+//
 // Record ownership: when an entity has an owner (a reference to User, see src/core/ownership.ts), a service
 // created with the signed-in user only lists, reads, changes and deletes that user's own records; other
 // records are a 404, exactly like missing ones. Users with a privileged role see everything. A service
@@ -12,8 +16,10 @@ import type { Knex } from "knex";
 
 import { DomainValidationError, NotFoundError, PermissionDeniedError } from "../core/errors.js";
 import { OWNERSHIP, type OwnerRule } from "../core/ownership.js";
+import { enforce, transition } from "../core/rules.js";
 import { db } from "../db/knex.js";
 import { fromDb, toDb, type EntityMeta, type Row } from "../models/base.js";
+import { ENTITIES } from "../models/index.js";
 
 export interface CurrentUser extends Row {
   id: string | number;
@@ -229,9 +235,24 @@ export class CrudService {
     }
   }
 
+  /** The record a foreign-key value points to (for rule checks and calculated fields). */
+  protected async fetchRef(column: string, value: unknown): Promise<Row | undefined> {
+    const ref = this.meta.foreignKeys[column];
+    const target = ref ? ENTITIES[ref.entity] : undefined;
+    if (!ref || !target) return undefined;
+    const row = (await this.k(ref.table)
+      .where("id", value as Id)
+      .first()) as Row | undefined;
+    return row ? fromDb(target, row) : undefined;
+  }
+
   async create(input: Row): Promise<Row> {
     const [data, links] = await this.prepare(input);
     this.checkOwner(data, true);
+    await enforce(this.meta.name, data, {
+      user: this.user,
+      fetch: (column, value) => this.fetchRef(column, value),
+    });
     await this.validateCreate(data);
     const id = await this.k.transaction(async (trx) => {
       const newId = await insertRow(trx, this.meta, data);
@@ -247,12 +268,27 @@ export class CrudService {
     const current = await this.find(id);
     const [data, links] = await this.prepare(input);
     this.checkOwner(data, false);
+    await enforce(this.meta.name, data, {
+      current: fromDb(this.meta, current),
+      user: this.user,
+      fetch: (column, value) => this.fetchRef(column, value),
+    });
     await this.validateUpdate(fromDb(this.meta, current), data);
     if (this.meta.timestamps) data.updated_at = now();
     await this.k.transaction(async (trx) => {
       if (Object.keys(data).length) await trx(this.meta.table).where("id", id).update(toDb(this.meta, data));
       await this.writeLinks(trx, id, links);
     });
+    return this.get(id);
+  }
+
+  /** Run a workflow action (e.g. start_baking) on a record the user can see. */
+  async transition(id: Id, name: string): Promise<Row> {
+    const current = fromDb(this.meta, await this.find(id));
+    const changes = transition(this.meta.name, current, name, this.user);
+    await this.validateUpdate(current, changes);
+    if (this.meta.timestamps) changes.updated_at = now();
+    await this.k(this.meta.table).where("id", id).update(toDb(this.meta, changes));
     return this.get(id);
   }
 

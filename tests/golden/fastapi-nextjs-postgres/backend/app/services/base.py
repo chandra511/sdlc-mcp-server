@@ -2,6 +2,10 @@
 """Base CRUD service. Put business rules in the per-entity services (app/services/<entity>.py),
 by overriding the hooks: validate_create, validate_update, after_create, before_delete.
 
+Business rules from the design (field rules, who may set a field, workflows, calculated fields, checks on
+referenced records) are enforced on every create and update by app/core/rules.py; workflow actions go
+through transition().
+
 Record ownership: when an entity has an owner (a reference to User, see app/core/ownership.py), a service
 created with the signed-in user only lists, reads, changes and deletes that user's own records; other
 records are a 404, exactly like missing ones. Users with a privileged role see everything. A service
@@ -14,6 +18,7 @@ from typing import Any, ClassVar, Generic, TypeVar
 from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
+from app.core import rules
 from app.core.errors import DomainValidationError, ForbiddenError, NotFoundError
 from app.core.ownership import OWNERSHIP, OwnerRule
 from app.db.base import Base
@@ -112,6 +117,14 @@ class CrudService(Generic[ModelT]):
                 data["password_hash"] = hash_password(password)
         return data
 
+    def _fetch(self, column: str, value: Any) -> Any:
+        """The record a foreign-key value points to (for rule checks and calculated fields)."""
+        model = self.foreign_keys.get(column)
+        return self.db.get(model, value) if model is not None else None
+
+    def _enforce(self, data: dict[str, Any], obj: ModelT | None = None) -> None:
+        rules.enforce(self.model.__name__, data, obj=obj, user=self.user, fetch=self._fetch)
+
     def list(self, *, limit: int, offset: int, sort: str | None) -> tuple[list[ModelT], int]:
         return self.repo.list(limit=limit, offset=offset, sort=sort)
 
@@ -124,6 +137,7 @@ class CrudService(Generic[ModelT]):
     def create(self, data: dict[str, Any]) -> ModelT:
         data = self._prepare(dict(data))
         self._check_owner(data, creating=True)
+        self._enforce(data)
         self.validate_create(data)
         obj = self.repo.create(data)
         self.after_create(obj)
@@ -133,8 +147,16 @@ class CrudService(Generic[ModelT]):
         obj = self.get_or_404(obj_id)
         data = self._prepare(dict(data))
         self._check_owner(data, creating=False)
+        self._enforce(data, obj)
         self.validate_update(obj, data)
         return self.repo.update(obj, data)
+
+    def transition(self, obj_id: Any, name: str) -> ModelT:
+        """Run a workflow action (e.g. start_baking) on a record the user can see."""
+        obj = self.get_or_404(obj_id)
+        changes = rules.transition(self.model.__name__, obj, name, self.user)
+        self.validate_update(obj, changes)
+        return self.repo.update(obj, changes)
 
     def delete(self, obj_id: Any) -> None:
         obj = self.get_or_404(obj_id)

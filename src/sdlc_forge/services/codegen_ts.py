@@ -175,7 +175,7 @@ def _field(
 ) -> dict[str, Any]:
     out: dict[str, Any] = {
         "name": c["name"],
-        "label": humanize(c["name"]),
+        "label": c.get("label") or humanize(c["name"]),
         "type": c["type"],
         "required": bool(not c.get("nullable") and c.get("default") is None and not c.get("generated")),
         "nullable": bool(c.get("nullable")),
@@ -188,6 +188,17 @@ def _field(
         out["defaultValue"] = c["default"]
     if c.get("unique"):
         out["unique"] = True
+    for key, name in (
+        ("min", "min"),
+        ("max", "max"),
+        ("min_length", "minLength"),
+        ("pattern", "pattern"),
+        ("date_rule", "dateRule"),
+        ("write_roles", "writeRoles"),
+        ("example", "example"),
+    ):
+        if c.get(key) not in (None, "", []):
+            out[name] = c[key]
     if c.get("foreign_key"):
         rel = next((r for r in ent.relations if f"{r['name']}_id" == c["name"]), None)
         if rel is not None:
@@ -253,7 +264,8 @@ def build_meta(
         cols = datamodel.columns(ent, by_name)
         visible = [c for c in cols if not datamodel.is_secret(c["name"])]
         has_password = len(visible) != len(cols)
-        writable = [c for c in visible if not c.get("generated")]
+        writable = [c for c in visible if datamodel.is_writable(c, "create")]
+        fixed = {c["name"] for c in visible if not datamodel.is_writable(c, "update")}
         links = _links(ent, by_name)
         detail = [
             _field(c, ent, by_name, for_form=False, current_user_targets=current_user_targets)
@@ -275,7 +287,11 @@ def build_meta(
                 }
             )
         # The edit form never reassigns ownership (fields filled with the signed-in user are left out).
-        update = [f for f in copy.deepcopy(create) if not f.get("reference", {}).get("currentUser")]
+        update = [
+            f
+            for f in copy.deepcopy(create)
+            if not f.get("reference", {}).get("currentUser") and f["name"] not in fixed
+        ]
         for f in update:
             if f["type"] == "password":
                 f["required"] = False
@@ -291,8 +307,20 @@ def build_meta(
                 "roles": list(ep.roles),
                 "operationId": ep.operation_id,
             }
+        workflow = (getattr(ent, "rules", None) or {}).get("workflow")
+        actions = [
+            {k: t[k] for k in ("name", "label", "from", "to", "roles")}
+            for t in (workflow or {}).get("transitions") or []
+            if t["name"] in routes.transitions
+        ]
+        for t in actions:
+            t["operationId"] = routes.transitions[t["name"]].operation_id
+        extra = (
+            {"workflow": {"field": workflow["field"], "transitions": actions}} if workflow and actions else {}
+        )
         out.append(
             {
+                **extra,
                 "name": name,
                 "label": humanize(name),
                 "plural": humanize(ent.table_name),
@@ -340,6 +368,14 @@ def build_entities_ts(meta: dict[str, Any]) -> str:
             )
         if "delete" in ops:
             parts.append(f"    remove: (id) => api.{camel(ops['delete']['operationId'])}(id),")
+        actions = (e.get("workflow") or {}).get("transitions") or []
+        if actions:
+            parts.append("    transition: (id, name) => {")
+            parts.append("      const actions: Record<string, (id: string) => Promise<unknown>> = {")
+            parts += [f"        {t['name']}: api.{camel(t['operationId'])}," for t in actions]
+            parts.append("      };")
+            parts.append("      return actions[name]!(id) as Promise<Row>;")
+            parts.append("    },")
         lines.append(f"  {json.dumps(e['name'])}: {{")
         lines += parts
         lines.append("  },")

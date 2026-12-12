@@ -11,7 +11,7 @@ from sdlc_forge.core.templates import render
 from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import ApiEndpoint, DataEntity, Project
 from sdlc_forge.services import codegen_python as cg
-from sdlc_forge.services import datamodel, migration_review
+from sdlc_forge.services import codegen_rules, datamodel, migration_review
 from sdlc_forge.services.packs.base import Command, Design, GovernanceMarker
 from sdlc_forge.services.packs.python import PythonBackendPack
 
@@ -177,6 +177,9 @@ class FastApiPack(PythonBackendPack):
         ]
         # Record-ownership rules (app/services/base.py imports them); design_files() fills them in.
         files.append(GenFile(f"{BACKEND}/app/core/ownership.py", cg.build_ownership({})))
+        # Business rules (app/services/base.py enforces them); design_files() fills in the data.
+        files.append(GenFile(f"{BACKEND}/app/core/rules.py", codegen_rules.python_engine("fastapi")))
+        files.append(GenFile(f"{BACKEND}/app/core/rules_data.py", codegen_rules.python_data([])))
         files.append(
             GenFile(
                 f"{BACKEND}/migrations/script.py.mako", render(f"{pack}/migrations/script.py.mako"), "owned"
@@ -201,7 +204,10 @@ class FastApiPack(PythonBackendPack):
     def design_files(self, design: Design) -> list[GenFile]:
         entities, by_name = design.entities, design.by_name
         owners = self.ownership_rules(design)
-        files: list[GenFile] = [GenFile(f"{BACKEND}/app/core/ownership.py", cg.build_ownership(owners))]
+        files: list[GenFile] = [
+            GenFile(f"{BACKEND}/app/core/ownership.py", cg.build_ownership(owners)),
+            GenFile(f"{BACKEND}/app/core/rules_data.py", codegen_rules.python_data(entities)),
+        ]
         assoc = cg.build_associations(entities)
         if assoc:
             files.append(GenFile(f"{BACKEND}/app/models/associations.py", assoc))

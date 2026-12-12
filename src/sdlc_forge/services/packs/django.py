@@ -20,7 +20,7 @@ from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import ApiEndpoint, DataEntity, Project
 from sdlc_forge.services import codegen_django as dj
 from sdlc_forge.services import codegen_python as cg
-from sdlc_forge.services import datamodel, migration_review
+from sdlc_forge.services import codegen_rules, datamodel, migration_review
 from sdlc_forge.services.packs.base import Command, Design, GovernanceMarker
 from sdlc_forge.services.packs.fastapi import append_stubs
 from sdlc_forge.services.packs.python import PythonBackendPack
@@ -191,6 +191,9 @@ class DjangoPack(PythonBackendPack):
         files.append(GenFile(f"{BACKEND}/.gitignore", BACKEND_GITIGNORE, "owned"))
         # Record-ownership rules (app/services/base.py imports them); design_files() fills them in.
         files.append(GenFile(f"{BACKEND}/app/core/ownership.py", cg.build_ownership({})))
+        # Business rules (app/services/base.py enforces them); design_files() fills in the data.
+        files.append(GenFile(f"{BACKEND}/app/core/rules.py", codegen_rules.python_engine("django")))
+        files.append(GenFile(f"{BACKEND}/app/core/rules_data.py", codegen_rules.python_data([])))
         if ctx["needs_argon2"]:
             files.append(
                 GenFile(f"{BACKEND}/app/core/passwords.py", render(f"{pack}/app/core/passwords.py.j2", **ctx))
@@ -208,6 +211,7 @@ class DjangoPack(PythonBackendPack):
         owners = self.ownership_rules(design)
         files = [
             GenFile(f"{BACKEND}/app/core/ownership.py", cg.build_ownership(owners)),
+            GenFile(f"{BACKEND}/app/core/rules_data.py", codegen_rules.python_data(entities)),
             GenFile(f"{BACKEND}/app/models/__init__.py", dj.build_models_init(entities)),
         ]
         for e in entities:

@@ -182,10 +182,30 @@ def crud_specs(
             "operation_id": f"delete_{datamodel.snake(entity)}",
         },
     }
-    bad = [o for o in operations if o not in catalog]
+    bad = [o for o in operations if o not in catalog and o != "transitions"]
     if bad:
-        raise SDLCError(f"unknown operation(s) {bad}; use {list(catalog)}")
-    return [{**catalog[o], **common} for o in operations]
+        raise SDLCError(f"unknown operation(s) {bad}; use {[*catalog, 'transitions']}")
+    specs = [{**catalog[o], **common} for o in operations if o != "transitions"]
+    workflow = (ent.rules or {}).get("workflow") if "transitions" in operations else None
+    for t in (workflow or {}).get("transitions") or []:
+        specs.append(
+            {
+                **common,
+                "method": "POST",
+                "path": f"{item}/transitions/{t['name']}",
+                "summary": f"{t.get('label') or t['name'].replace('_', ' ').capitalize()} ({human})",
+                "description": (
+                    f"Workflow action: moves {article} {human} from {' or '.join(t['from'])} to {t['to']}."
+                    + (f" Allowed for: {', '.join(t['roles'])}." if t["roles"] else "")
+                ),
+                "response": f"{entity}.read",
+                "status_codes": [200, 409],
+                "auth_required": True,
+                "roles": list(t["roles"]),
+                "operation_id": f"{t['name']}_{datamodel.snake(entity)}",
+            }
+        )
+    return specs
 
 
 def remove_endpoint(s: Session, project: Project, method: str, path: str) -> dict[str, Any]:

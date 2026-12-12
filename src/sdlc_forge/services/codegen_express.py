@@ -311,7 +311,7 @@ def build_model(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
     n = ent.name
     cols = datamodel.columns(ent, by_name)
     visible = [c for c in cols if not datamodel.is_secret(c["name"])]
-    writable = [c for c in visible if not c.get("generated")]
+    writable = [c for c in visible if datamodel.is_writable(c, "create")]
     has_password = any(datamodel.is_secret(c["name"]) for c in cols)
     links = [
         (datamodel.m2m_ids_field(r), _id_zod(by_name[r["target"]].id_type))
@@ -322,7 +322,8 @@ def build_model(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
         base = zod_type(c, by_name) + (".nullable()" if c.get("nullable") else "")
         optional = c.get("nullable") or c.get("default") is not None
         create.append(f"  {c['name']}: {base}{'.optional()' if optional else ''},")
-        update.append(f"  {c['name']}: {base}.optional(),")
+        if datamodel.is_writable(c, "update"):
+            update.append(f"  {c['name']}: {base}.optional(),")
     if has_password:
         create.append("  password: z.string().max(128),")
         update.append("  password: z.string().max(128).optional(),")
@@ -496,6 +497,20 @@ def build_routes(routes: cg.EntityRoutes) -> str:
             f"  async ({args}) => {call},",
             ");",
         ]
+    for name, ep in sorted(routes.transitions.items()):
+        params = cg._PARAM_RE.findall(ep.path)
+        kinds = {params[0]: "uuid" if ent.id_type == "uuid" else "int"} if params else {}
+        schemas.add("Read")
+        pid = f"param({js(params[0])})" if params else "undefined"
+        extra = {"params": _params(ep, kinds), "response": f"{n}Read"} if kinds else {"response": f"{n}Read"}
+        body += [
+            "",
+            f"router.{ep.method.lower()}(",
+            f"  {js(ep.path)},",
+            f"  {_options(ep, **extra)},",
+            f"  async ({{ user, param }}) => new {n}Service(user).transition({pid}, {js(name)}),",
+            ");",
+        ]
     imports = ", ".join(f"{n}{s}" for s in sorted(schemas))
     lines = [
         HEADER,
@@ -614,9 +629,36 @@ def custom_header(imports: set[str]) -> str:
 # ---- test data -------------------------------------------------------------------------
 
 
+def _days_from_now(days: int, kind: str) -> str:
+    sign = "+" if days >= 0 else "-"
+    iso = "new Date(Date.now() " + f"{sign} {abs(days)} * 86400000).toISOString()"
+    return iso + (".slice(0, 10)" if kind == "date" else "")
+
+
 def ts_value(c: dict[str, Any], n: str = "n") -> str:
     t, name = c["type"], c["name"]
     max_len = int(c.get("max_length") or 255)
+    if c.get("example") is not None and t in ("string", "text", "email", "url"):
+        return js(str(c["example"]))
+    if t in ("date", "datetime") and (cg._date_offset(c) is not None or c.get("min") or c.get("max")):
+        days = cg._date_offset(c)
+        if days is not None:
+            return _days_from_now(days, t)
+        return js(str(c.get("min") or c.get("max"))[: 10 if t == "date" else None])
+    if t in ("integer", "bigint") and (c.get("min") is not None or c.get("max") is not None):
+        expr = n
+        if c.get("min") is not None:
+            expr = f"Math.max({int(float(c['min']))}, {expr})"
+        if c.get("max") is not None:
+            expr = f"Math.min({int(float(c['max']))}, {expr})"
+        return expr
+    if t == "decimal" and (c.get("min") is not None or c.get("max") is not None):
+        return js(f"{cg._bounded(c, 12.5):.{int(c.get('scale') or 2)}f}")
+    if t == "float" and (c.get("min") is not None or c.get("max") is not None):
+        return repr(cg._bounded(c, 1.5))
+    if t in ("string", "text") and c.get("min_length"):
+        base = f"`{name}-${{{n}}}`" if t == "string" else f"`{name} text ${{{n}}}`"
+        return f'{base}.padEnd({int(c["min_length"])}, "x").slice(0, {max_len})'
     if t == "enum":
         default = c.get("default")
         return js(default if default is not None else (c.get("enum_values") or ["x"])[0])
@@ -676,7 +718,10 @@ def build_factories(entities: list[DataEntity], by_name: dict[str, DataEntity]) 
             value = ts_value(c)
             uses_uuid |= "randomUUID" in value
             rows.append(f"  data.{c['name']} = {value};")
-            payload.append(f"  data.{c['name']} = {value};")
+            # the API rejects fields only the server sets; role-restricted optional fields stay unset
+            restricted = c.get("write_roles") and (c.get("nullable") or c.get("default") is not None)
+            if not c.get("server_set") and not restricted:
+                payload.append(f"  data.{c['name']} = {value};")
         seq_rows = "  const n = ++seq;" if _USES_N.search(" ".join(rows)) else "  ++seq;"
         seq_payload = "  const n = ++seq;" if _USES_N.search(" ".join(payload)) else "  ++seq;"
         body += [
@@ -888,9 +933,16 @@ def build_entity_tests(
 ) -> str:
     ent = routes.entity
     snake = datamodel.snake(ent.name)
-    cols = [c for c in datamodel.columns(ent, by_name) if not c.get("generated")]
+    cols = [c for c in datamodel.columns(ent, by_name) if datamodel.is_writable(c, "create")]
     plain = [c for c in cols if not c.get("foreign_key") and not datamodel.is_secret(c["name"])]
-    comparable = [c["name"] for c in plain if c["type"] in _COMPARABLE]
+    comparable = [c["name"] for c in plain if c["type"] in _COMPARABLE and not c.get("write_roles")]
+    free = [
+        c
+        for c in plain
+        if datamodel.is_writable(c, "update")
+        and not c.get("write_roles")
+        and not any(c.get(k) not in (None, "") for k in ("min", "max", "min_length", "pattern", "date_rule"))
+    ]
     owner_col, bypass = ownership if ownership else (None, [])
     t = _T(routes, owner_col, bypass)
     required_fk = sorted(
@@ -908,7 +960,17 @@ def build_entity_tests(
         c.add(
             "expect(r.status, r.text).toBe(201);",
             "expect(r.body.id).toBeTruthy();",
-            f"for (const key of {js(comparable)}) expect(r.body[key], key).toEqual(payload[key]);",
+            *(
+                [f"for (const key of {js(comparable)}) expect(r.body[key], key).toEqual(payload[key]);"]
+                if len(
+                    f"    for (const key of {js(comparable)}) expect(r.body[key], key).toEqual(payload[key]);"
+                )
+                <= WIDTH
+                else [
+                    f"for (const key of {js(comparable)})",
+                    "  expect(r.body[key], key).toEqual(payload[key]);",
+                ]
+            ),
             'expect(r.body).not.toHaveProperty("password");',
             'expect(r.body).not.toHaveProperty("password_hash");',
         )
@@ -971,8 +1033,8 @@ def build_entity_tests(
         cases += _case(f"test_get_{snake}", c)
     if routes.update:
         ep = routes.update
-        target = next((c for c in plain if c["type"] in _UPDATABLE and not c.get("unique")), None) or next(
-            (c for c in plain if c["type"] in _UPDATABLE), None
+        target = next((c for c in free if c["type"] in _UPDATABLE and not c.get("unique")), None) or next(
+            (c for c in free if c["type"] in _UPDATABLE), None
         )
         if target is not None:
             tt = target["type"]
@@ -989,7 +1051,9 @@ def build_entity_tests(
             c.request("const r", _verb(ep), _url(ep, "obj.id"), body=f"{{ {target['name']}: {new} }}")
             c.add("expect(r.status, r.text).toBe(200);", f"expect(r.body.{target['name']}).toEqual({new});")
             cases += _case(f"test_update_{snake}", c)
-        required_plain = next((c for c in plain if not c.get("nullable")), None)
+        required_plain = next(
+            (c for c in plain if not c.get("nullable") and datamodel.is_writable(c, "update")), None
+        )
         if required_plain is not None:
             c = t.start(ep)
             c.add(f"const obj = {t.mine()};")
@@ -1016,6 +1080,7 @@ def build_entity_tests(
             c.add(f"const headers = await headersFor({{ role: {js(user_roles_default)} }});")
             c.status("delete", _url(ep, "obj.id"), 403)
             cases += _case(f"test_delete_{snake}_forbidden_without_role", c)
+    cases += _rule_tests(t, ent, by_name, snake, user_roles_default)
     uses_db = False
     if owner_col is not None:
         own, uses_db = _ownership_tests(t, snake, owner_col, bypass, user_roles_default)
@@ -1025,7 +1090,7 @@ def build_entity_tests(
         cases += _m2m_tests(t, r, by_name, snake)
 
     text = "\n".join(cases)
-    factories = {f"make{t.fn}", t.pl}
+    factories = {f"make{t.fn}", t.pl, *(f"make{pascal(e)}" for e in by_name)}
     for r in m2m:
         factories.add(f"make{pascal(r['target'])}")
     if owner_col:
@@ -1047,6 +1112,170 @@ def build_entity_tests(
         f'describe("{ent.name} API", () => {{',
     ]
     return "\n".join([*head, *cases[1:], "});"]) + "\n"
+
+
+def _bad_values_ts(c: dict[str, Any]) -> list[tuple[str, str]]:
+    """(why, JS value) pairs that break the field's rules."""
+    out: list[tuple[str, str]] = []
+    kind = c["type"]
+    if kind in ("integer", "bigint", "float", "decimal"):
+        for key, delta in (("min", -1), ("max", 1)):
+            if c.get(key) is None:
+                continue
+            bad = float(c[key]) + delta
+            if kind in ("integer", "bigint"):
+                out.append((key, str(int(bad))))
+            elif kind == "decimal":
+                out.append((key, js(f"{bad:.{int(c.get('scale') or 2)}f}")))
+            else:
+                out.append((key, repr(bad)))
+    if kind in ("date", "datetime"):
+        rule = c.get("date_rule")
+        if rule in ("future", "today_or_future"):
+            out.append((rule, _days_from_now(-2, "date")))
+        elif rule in ("past", "today_or_past"):
+            out.append((rule, _days_from_now(2, "date")))
+    if kind in ("string", "text") and c.get("min_length"):
+        out.append(("min_length", js("x" * (int(c["min_length"]) - 1))))
+    if c.get("pattern") and kind in ("string", "text"):
+        for candidate in ("#", "!!", " "):
+            if re.fullmatch(c["pattern"], candidate) is None:
+                out.append(("pattern", js(candidate)))
+                break
+    return out
+
+
+def _js_of(py_literal: str) -> str:
+    """The JS form of a literal from codegen_python._other_value / _server_value."""
+    return {"True": "true", "False": "false", "None": "null"}.get(py_literal, py_literal.replace("'", '"'))
+
+
+def _rule_tests(
+    t: _T, ent: DataEntity, by_name: dict[str, DataEntity], snake: str, role_default: str | None
+) -> list[str]:
+    """API tests for the entity's business rules (the same cases as the Python backends)."""
+    routes = t.routes
+    cases: list[str] = []
+    rules = getattr(ent, "rules", None) or {}
+    cols = {c["name"]: c for c in datamodel.columns(ent, by_name)}
+    if routes.create:
+        ep = routes.create
+        bad = [
+            (name, why, value)
+            for name, c in cols.items()
+            if datamodel.is_writable(c, "create") and not c.get("foreign_key")
+            for why, value in _bad_values_ts(c)
+        ]
+        if bad:
+            c = t.start(ep)
+            c.add("const cases: [string, string, unknown][] = [")
+            c.lines += [f"      [{js(n)}, {js(w)}, {v}]," for n, w, v in bad]
+            c.add("];")
+            c.add("for (const [field, why, value] of cases) {")
+            c.lines.append(f"      const body = {t.payload()};")
+            c.lines.append("      body[field] = value;")
+            c.lines.append(f"      const r = await api().post({_url(ep)}).set(headers).send(body);")
+            c.lines.append("      expect(r.status, `${field} ${why}: ${r.text}`).toBe(422);")
+            c.add("}")
+            cases += _case(f"test_create_{snake}_enforces_field_rules", c)
+        controlled = [n for n, c in cols.items() if c.get("server_set")]
+        if controlled:
+            c = t.start(ep)
+            c.add("const cases: [string, unknown][] = [")
+            c.lines += [f"      [{js(n)}, {_js_of(cg._server_value(cols[n]))}]," for n in controlled]
+            c.add("];")
+            c.add("for (const [field, value] of cases) {")
+            c.lines.append(f"      const body = {t.payload()};")
+            c.lines.append("      body[field] = value;")
+            c.lines.append(f"      const r = await api().post({_url(ep)}).set(headers).send(body);")
+            c.lines.append("      expect(r.status, `${field}: ${r.text}`).toBe(422);")
+            c.add("}")
+            cases += _case(f"test_create_{snake}_rejects_server_set_fields", c)
+        for check in rules.get("checks") or []:
+            rel = next((r for r in ent.relations if r["name"] == check["relation"]), None)
+            target = by_name.get(rel["target"]) if rel else None
+            tcol = next((f for f in target.fields if f["name"] == check["field"]), None) if target else None
+            if target is None or tcol is None or "create" not in check["on"]:
+                continue
+            other = cg._other_value(tcol, check["equals"])
+            if other is None:
+                continue
+            c = t.start(ep)
+            c.add(f"const parent = await make{pascal(target.name)}({{ {check['field']}: {_js_of(other)} }});")
+            c.add(f"const payload = {t.payload()};")
+            c.add(f"payload.{check['relation']}_id = parent.id;")
+            c.request("const r", "post", _url(ep), body="payload")
+            c.add("expect(r.status, r.text).toBe(422);")
+            cases += _case(f"test_create_{snake}_checks_{check['relation']}_{check['field']}", c)
+    if routes.update:
+        ep = routes.update
+        controlled = [n for n, c in cols.items() if c.get("server_set") or c.get("create_only")]
+        if controlled:
+            c = t.start(ep)
+            c.add(f"const obj = {t.mine()};")
+            value = _js_of(cg._server_value(cols[controlled[0]]))
+            c.request("const r", _verb(ep), _url(ep, "obj.id"), body=f"{{ {controlled[0]}: {value} }}")
+            c.add("expect(r.status, r.text).toBe(422);")
+            cases += _case(f"test_update_{snake}_rejects_server_set_fields", c)
+        actor = cg._actor_role(ep, t.owner_col, t.bypass, role_default)
+        for name, col in cols.items():
+            roles = col.get("write_roles") or []
+            if not roles or not datamodel.is_writable(col, "update") or actor is None or actor in roles:
+                continue
+            new = cg._other_value(col, col.get("default"))
+            if new is None:
+                continue
+            c = t.start(ep)
+            c.add(f"const obj = {t.mine()};")
+            c.request("const r", _verb(ep), _url(ep, "obj.id"), body=f"{{ {name}: {_js_of(new)} }}")
+            c.add("expect(r.status, r.text).toBe(403);")
+            cases += _case(f"test_update_{snake}_{name}_needs_role", c)
+    workflow = rules.get("workflow")
+    if workflow and routes.transitions:
+        fld = workflow["field"]
+        states = cols[fld].get("enum_values") or []
+        for step in workflow["transitions"]:
+            step_ep = routes.transitions.get(step["name"])
+            if step_ep is None:
+                continue
+            allowed = step["roles"][0] if step["roles"] else None
+            as_owner = t.owner_col is not None and (allowed is None or allowed not in t.bypass)
+
+            def start(state: str, as_owner: bool = as_owner, allowed: str | None = allowed) -> _Case:
+                c = _Case()
+                if as_owner:
+                    c.add(
+                        f"const me = await makeUser({{ role: {js(allowed)} }});"
+                        if allowed
+                        else "const me = await makeUser();"
+                    )
+                    c.add("const headers = await headersFor({ user: me });")
+                    c.add(f"const obj = await make{t.fn}({{ {t.owner_col}: me.id, {fld}: {js(state)} }});")
+                else:
+                    c.add(
+                        f"const headers = await headersFor({{ role: {js(allowed)} }});"
+                        if allowed
+                        else "const headers = await authHeaders();"
+                    )
+                    c.add(f"const obj = await make{t.fn}({{ {fld}: {js(state)} }});")
+                return c
+
+            c = start(step["from"][0])
+            c.request("const r", "post", _url(step_ep, "obj.id"))
+            c.add("expect(r.status, r.text).toBe(200);", f"expect(r.body.{fld}).toBe({js(step['to'])});")
+            cases += _case(f"test_{step['name']}_{snake}", c)
+            wrong = next((x for x in states if x not in step["from"]), None)
+            if wrong is not None:
+                c = start(wrong)
+                c.status("post", _url(step_ep, "obj.id"), 409)
+                cases += _case(f"test_{step['name']}_{snake}_from_wrong_state", c)
+            if step["roles"] and role_default and role_default not in step["roles"]:
+                c = _Case()
+                c.add(f"const obj = await make{t.fn}({{ {fld}: {js(step['from'][0])} }});")
+                c.add(f"const headers = await headersFor({{ role: {js(role_default)} }});")
+                c.status("post", _url(step_ep, "obj.id"), 403)
+                cases += _case(f"test_{step['name']}_{snake}_forbidden_without_role", c)
+    return cases
 
 
 def _ownership_tests(

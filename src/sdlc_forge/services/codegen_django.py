@@ -283,7 +283,8 @@ def build_serializers(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
     cols = datamodel.columns(ent, by_name)
     visible = [c for c in cols if not datamodel.is_secret(c["name"])]
     has_password = len(visible) != len(cols)
-    writable = [c for c in visible if not c.get("generated")]
+    writable = [c for c in visible if datamodel.is_writable(c, "create")]
+    updatable = [c for c in visible if datamodel.is_writable(c, "update")]
 
     def key_type(c: dict[str, Any]) -> str | None:
         if c["name"] == "id":
@@ -296,7 +297,7 @@ def build_serializers(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
         return [f"    {c['name']} = {drf_field(c, mode=mode, id_type=key_type(c))}" for c in columns]
 
     create = block("create", writable)
-    update = block("update", writable)
+    update = block("update", updatable)
     read = block("read", visible)
     for r in datamodel.m2m_relations(ent, by_name):
         field = datamodel.m2m_ids_field(r)
@@ -509,6 +510,21 @@ def build_views(routes: cg.EntityRoutes) -> str:
                 f"    {svc}.delete({pid})",
             ]
         lines += ["", ""]
+    for name, ep in sorted(routes.transitions.items()):
+        params = cg._PARAM_RE.findall(ep.path)
+        kinds = {p: ("uuid" if ent.id_type == "uuid" else "int") for p in params[:1]}
+        uses_uuid |= "uuid" in kinds.values()
+        uses_user = True
+        serializers.add("Read")
+        pid = params[0] if params else "obj_id"
+        sig = ["request: Request"] + [f"{p}: {_py_param(k)}" for p, k in kinds.items()]
+        lines += [
+            _decorator(ep, f"response={n}ReadSerializer, status_code=200, ", kinds),
+            f"def {cg.ident(ep.operation_id)}({', '.join(sig)}) -> Any:",
+            f"    return {n}Service(current_user(request)).transition({pid}, {name!r})",
+            "",
+            "",
+        ]
     routing = (
         ["Router"]
         + (["PAGE_PARAMETERS", "page_params"] if routes.list else [])
@@ -530,7 +546,8 @@ def build_views(routes: cg.EntityRoutes) -> str:
                 f"app.serializers.{cg.module_name(ent)}", [f"{n}{s}Serializer" for s in sorted(serializers)]
             )
         )
-    tag = (routes.all()[0][1].tags or [ent.table_name.title()])[0]
+    first = routes.all() or list(routes.transitions.items())
+    tag = (first[0][1].tags or [ent.table_name.title()])[0]
     head += [
         f"from app.services.{cg.module_name(ent)} import {n}Service",
         "",
@@ -638,7 +655,7 @@ def build_factories(entities: list[DataEntity], by_name: dict[str, DataEntity]) 
         "",
         "import itertools",
         "import uuid  # noqa: F401",
-        "from datetime import UTC, date, datetime, time  # noqa: F401",
+        "from datetime import UTC, date, datetime, time, timedelta  # noqa: F401",
         "from decimal import Decimal  # noqa: F401",
         "from typing import Any",
         "",
@@ -680,7 +697,10 @@ def build_factories(entities: list[DataEntity], by_name: dict[str, DataEntity]) 
                 payload.append('    data["password"] = TEST_PASSWORD')
                 continue
             rows.append(f"    data[{c['name']!r}] = {cg._value(c, json_mode=False)}")
-            payload.append(f"    data[{c['name']!r}] = {cg._value(c, json_mode=True)}")
+            # the API rejects fields only the server sets; role-restricted optional fields stay unset
+            restricted = c.get("write_roles") and (c.get("nullable") or c.get("default") is not None)
+            if not c.get("server_set") and not restricted:
+                payload.append(f"    data[{c['name']!r}] = {cg._value(c, json_mode=True)}")
         lines += [
             "",
             f"def make_{fn}(db: Any = None, **overrides: Any) -> {e.name}:",
@@ -725,7 +745,7 @@ def build_seed(entities: list[DataEntity], by_name: dict[str, DataEntity]) -> st
         "import argparse",
         "import os",
         "import uuid  # noqa: F401",
-        "from datetime import UTC, date, datetime, time  # noqa: F401",
+        "from datetime import UTC, date, datetime, time, timedelta  # noqa: F401",
         "from decimal import Decimal  # noqa: F401",
         "from typing import Any",
         "",

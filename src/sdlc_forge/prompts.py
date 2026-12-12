@@ -176,6 +176,11 @@ Then:
    - Ownership and links as relations: many_to_one (adds <name>_id), with on_delete chosen deliberately
      (cascade for owned children, restrict for referenced data, set_null only for optional links).
    - Unique constraints and indexes for lookups and for columns you will filter or sort by.
+   - Every business rule the requirements state, as data the generated app enforces (never as a comment):
+     min/max, min_length, pattern (with an example), date_rule (e.g. a pickup date in the future),
+     access create_only/read_only, write_roles (who may set a field), a `workflow` for each status field
+     (transitions with from/to/roles), `computed` fields (e.g. total = quantity * product.price) and
+     `checks` on referenced records (e.g. the product must be available). Give fields human labels.
 3. Fix every error from the validation report; discuss warnings with the user.
 4. Show the ER diagram (`data_model_diagram`) and confirm it with the user.
 5. Record decisions with real trade-offs (e.g. soft delete, UUID vs integer ids, multi-tenancy) as ADRs.
@@ -187,11 +192,11 @@ Then:
         """Design REST endpoints from the stories and the data model, producing an OpenAPI contract."""
         return f"""Design the API for project `{project}`.
 
-1. For each entity users manage directly, start with `api_crud_design` (list/create/get/update/delete);
-   drop operations the requirements do not need.
+1. For each entity users manage directly, start with `api_crud_design` (list/create/get/update/delete, plus
+   one endpoint per workflow action with that action's roles); drop operations the requirements do not need.
 2. Add the non-CRUD endpoints the stories need with `api_design`: authentication (POST /api/v1/auth/login,
-   /auth/refresh, /auth/logout, /auth/register as needed), actions as sub-resources
-   (e.g. POST /api/v1/tasks/{{task_id}}/complete), search/filter query parameters, health endpoints.
+   /auth/refresh, /auth/logout, /auth/register as needed), state changes as workflow transitions in the data
+   model (not hand-written endpoints), search/filter query parameters, health endpoints.
    Set auth_required and roles deliberately, and link requirement_keys for traceability.
 3. Run `api_validate` and fix all errors; justify or fix warnings (public writes, missing version prefix).
 4. The contract is written to docs/api/openapi.yaml. Summarise the endpoints for the user.

@@ -81,6 +81,8 @@ class DataEntity(IdMixin, TimestampMixin, Base):
     indexes: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     timestamps: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     soft_delete: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # business rules: {"workflow": {...} | None, "computed": [...], "checks": [...]} (see services/rules.py)
+    rules: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
 
 
 class Threat(IdMixin, TimestampMixin, Base):

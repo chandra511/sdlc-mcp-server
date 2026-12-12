@@ -2,6 +2,10 @@
 """Base CRUD service. Put business rules in the per-entity services (app/services/<entity>.py),
 by overriding the hooks: validate_create, validate_update, after_create, before_delete.
 
+Business rules from the design (field rules, who may set a field, workflows, calculated fields, checks on
+referenced records) are enforced on every create and update by app/core/rules.py; workflow actions go
+through transition().
+
 Record ownership: when an entity has an owner (a reference to User, see app/core/ownership.py), a service
 created with the signed-in user only lists, reads, changes and deletes that user's own records; other
 records are a 404, exactly like missing ones. Users with a privileged role see everything. A service
@@ -14,6 +18,7 @@ from typing import Any, ClassVar, Generic, TypeVar
 from django.db import models, transaction
 from django.utils import timezone
 
+from app.core import rules
 from app.core.errors import DomainValidationError, NotFoundError, PermissionDeniedError
 from app.core.ownership import OWNERSHIP, OwnerRule
 
@@ -128,6 +133,14 @@ class CrudService(Generic[ModelT]):
             order.insert(0, f"-{name}" if sort.startswith("-") else name)
         return list(qs.order_by(*order)[offset : offset + limit]), int(total)
 
+    def _fetch(self, column: str, value: Any) -> Any:
+        """The record a foreign-key value points to (for rule checks and calculated fields)."""
+        model = self.foreign_keys.get(column)
+        return model.objects.filter(pk=value).first() if model is not None else None
+
+    def _enforce(self, data: dict[str, Any], obj: ModelT | None = None) -> None:
+        rules.enforce(self.model.__name__, data, obj=obj, user=self.user, fetch=self._fetch)
+
     def get_or_404(self, obj_id: Any) -> ModelT:
         obj: ModelT | None = self.queryset().filter(pk=obj_id).first()
         if obj is None:
@@ -139,6 +152,7 @@ class CrudService(Generic[ModelT]):
         links = self._links(data)
         data = self._prepare(data)
         self._check_owner(data, creating=True)
+        self._enforce(data)
         self.validate_create(data)
         with transaction.atomic():
             obj: ModelT = self.model.objects.create(**data)
@@ -153,6 +167,7 @@ class CrudService(Generic[ModelT]):
         links = self._links(data)
         data = self._prepare(data)
         self._check_owner(data, creating=False)
+        self._enforce(data, obj)
         self.validate_update(obj, data)
         for key, value in data.items():
             setattr(obj, key, value)
@@ -160,6 +175,17 @@ class CrudService(Generic[ModelT]):
             obj.save()
             for attr, ids in links.items():
                 getattr(obj, attr).set(ids)
+        obj.refresh_from_db()
+        return obj
+
+    def transition(self, obj_id: Any, name: str) -> ModelT:
+        """Run a workflow action (e.g. start_baking) on a record the user can see."""
+        obj = self.get_or_404(obj_id)
+        changes = rules.transition(self.model.__name__, obj, name, self.user)
+        self.validate_update(obj, changes)
+        for key, value in changes.items():
+            setattr(obj, key, value)
+        obj.save()
         obj.refresh_from_db()
         return obj
 

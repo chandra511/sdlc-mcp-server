@@ -69,6 +69,61 @@ class FieldSpec(BaseModel):
     enum_values: list[str] | None = Field(None, description="required for enum fields")
     precision: int | None = Field(None, description="decimal total digits")
     scale: int | None = Field(None, description="decimal digits after the point")
+    # ---- business rules (enforced by the generated backend, mirrored in frontend forms) ----
+    min: int | float | str | None = Field(None, description="smallest allowed value (number, or ISO date)")
+    max: int | float | str | None = Field(None, description="largest allowed value (number, or ISO date)")
+    min_length: int | None = Field(None, description="shortest allowed text")
+    pattern: str | None = Field(None, description="regular expression the whole text must match")
+    date_rule: Literal["future", "today_or_future", "past", "today_or_past"] | None = Field(
+        None, description="relative date rule for date/datetime fields, e.g. a pickup date in the future"
+    )
+    access: Literal["read_write", "create_only", "read_only"] = Field(
+        "read_write",
+        description="create_only: set on create, never changed; read_only: only the server sets it",
+    )
+    write_roles: list[str] = Field(
+        default_factory=list, description="roles allowed to set or change this field (others get 403)"
+    )
+    label: str = Field("", description="human label for screens and messages, e.g. 'Pickup date'")
+    example: str | int | float | bool | None = Field(
+        None, description="a realistic sample value (used for test and seed data; required with pattern)"
+    )
+
+
+class TransitionSpec(BaseModel):
+    name: str = Field(
+        description="snake_case action, e.g. 'start_baking'; becomes POST .../transitions/<name>"
+    )
+    from_: list[str] = Field(alias="from", description="states the record may be in")
+    to: str = Field(description="state after the transition")
+    roles: list[str] = Field(
+        default_factory=list, description="roles allowed to perform it (empty: anyone who can see the record)"
+    )
+    label: str = Field("", description="button text, e.g. 'Start baking'")
+
+    model_config = {"populate_by_name": True}
+
+
+class WorkflowSpec(BaseModel):
+    field: str = Field("status", description="the enum field holding the state")
+    initial: str = Field(description="state of a new record")
+    transitions: list[TransitionSpec] = Field(default_factory=list)
+
+
+class ComputedSpec(BaseModel):
+    field: str = Field(description="number field the server calculates (clients cannot set it)")
+    expression: str = Field(
+        description="+ - * / and parentheses over number fields and referenced fields, e.g. "
+        "'quantity * product.price'"
+    )
+
+
+class CheckSpec(BaseModel):
+    relation: str = Field(description="many_to_one relation, e.g. 'product'")
+    field: str = Field(description="field of the referenced record, e.g. 'available'")
+    equals: str | int | float | bool = Field(True, description="value it must have")
+    message: str = Field("", description="error shown when the check fails")
+    on: list[Literal["create", "update"]] = Field(default=["create", "update"])
 
 
 class RelationSpec(BaseModel):
@@ -96,6 +151,13 @@ class EntitySpec(BaseModel):
     indexes: list[IndexSpec] = Field(default_factory=list)
     timestamps: bool = Field(True, description="adds created_at / updated_at")
     soft_delete: bool = Field(False, description="adds deleted_at")
+    workflow: WorkflowSpec | None = Field(
+        None, description="status workflow: allowed transitions between states and who may make them"
+    )
+    computed: list[ComputedSpec] = Field(default_factory=list, description="fields the server calculates")
+    checks: list[CheckSpec] = Field(
+        default_factory=list, description="conditions on referenced records, e.g. product must be available"
+    )
 
 
 class QueryParam(BaseModel):
@@ -295,10 +357,16 @@ def register(app: App) -> None:
         (integer or uuid) and, by default, created_at/updated_at. Relations: many_to_one adds a `<name>_id`
         foreign key; one_to_many is the inverse side and needs a matching many_to_one on the target;
         many_to_many gets an association table. With replace=true, entities not listed are deleted.
-        Returns the validation report and the ER diagram."""
+
+        Business rules are part of the model and are enforced by every generated backend (and mirrored in
+        the frontend): per field min/max, min_length, pattern, date_rule, access (create_only/read_only) and
+        write_roles; per entity a status `workflow` (each transition becomes POST .../transitions/<name>
+        with its own roles; clients can no longer set the state field directly), `computed` fields
+        (e.g. total = quantity * product.price) and `checks` on referenced records. Returns the
+        validation report and the ER diagram."""
         with app.db.session() as s:
             p = get_project(s, project)
-            result = datamodel.upsert_entities(s, p, [e.model_dump() for e in entities], replace)
+            result = datamodel.upsert_entities(s, p, [e.model_dump(by_alias=True) for e in entities], replace)
             result["validation"] = datamodel.validate(s, p)
             if result["validation"]["entities"]:
                 result["er_diagram"] = datamodel.er_diagram(s, p)
@@ -363,7 +431,7 @@ def register(app: App) -> None:
     def api_crud_design(
         project: str,
         entity: str,
-        operations: list[Literal["list", "create", "get", "update", "delete"]] | None = None,
+        operations: list[Literal["list", "create", "get", "update", "delete", "transitions"]] | None = None,
         base_path: str | None = None,
         auth_required: bool = True,
         roles: list[str] | None = None,
@@ -371,8 +439,10 @@ def register(app: App) -> None:
         requirement_keys: list[str] | None = None,
     ) -> dict[str, Any]:
         """Design the standard REST endpoints for a data-model entity (list with pagination, create, get,
-        PATCH update, delete) under /api/v1/<plural>, then regenerate the OpenAPI spec."""
-        ops = list(operations or ["list", "create", "get", "update", "delete"])
+        PATCH update, delete) under /api/v1/<plural>, then regenerate the OpenAPI spec. "transitions" (on by
+        default) adds POST <item>/transitions/<name> for each action of the entity's workflow, with the
+        action's roles."""
+        ops = list(operations or ["list", "create", "get", "update", "delete", "transitions"])
         with app.db.session() as s:
             p = get_project(s, project)
             specs = api.crud_specs(

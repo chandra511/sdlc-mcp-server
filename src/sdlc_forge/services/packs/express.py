@@ -22,7 +22,7 @@ from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import ApiEndpoint, DataEntity, Project
 from sdlc_forge.services import codegen_express as tx
 from sdlc_forge.services import codegen_python as cg
-from sdlc_forge.services import datamodel, migration_review
+from sdlc_forge.services import codegen_rules, datamodel, migration_review
 from sdlc_forge.services.packs.base import Command, Design, GovernanceMarker
 from sdlc_forge.services.packs.fastapi import append_stubs
 from sdlc_forge.services.packs.node import TSX, NodeBackendPack
@@ -188,6 +188,9 @@ class ExpressPack(NodeBackendPack):
             GenFile(f"{BACKEND}/migrations/.gitkeep", "", "once"),
             # placeholders until the design is generated (design_files() replaces them)
             GenFile(f"{BACKEND}/src/core/ownership.ts", tx.build_ownership({})),
+            GenFile(f"{BACKEND}/src/core/rules.ts", codegen_rules.ts_engine()),
+            GenFile(f"{BACKEND}/src/core/rules-data.ts", codegen_rules.ts_data([], header=tx.HEADER)),
+            GenFile(f"{BACKEND}/src/models/index.ts", tx.build_models_index([])),
             GenFile(f"{BACKEND}/src/db/schema.json", json.dumps({"tables": []}, indent=2) + "\n"),
             GenFile(f"{BACKEND}/src/api/router.ts", tx.build_api_router([], False, False)),
         ]
@@ -198,6 +201,7 @@ class ExpressPack(NodeBackendPack):
         owners = self.ownership_rules(design)
         files = [
             GenFile(f"{BACKEND}/src/core/ownership.ts", tx.build_ownership(owners)),
+            GenFile(f"{BACKEND}/src/core/rules-data.ts", codegen_rules.ts_data(entities, header=tx.HEADER)),
             GenFile(f"{BACKEND}/src/db/schema.json", tx.build_schema_json(entities)),
             GenFile(f"{BACKEND}/src/models/index.ts", tx.build_models_index(entities)),
             GenFile(f"{BACKEND}/tests/factories.ts", tx.build_factories(entities, by_name)),

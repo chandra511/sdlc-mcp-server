@@ -61,6 +61,26 @@ technology; a data model with no validation errors; an API design with no lint e
 no open threat scoring 12 or more; design measures recorded for every MUST NFR; and a planned sprint for
 Scrum projects.
 
+### Business rules in the data model
+
+The data model carries the application's rules, not just its columns. `data_model_define` accepts them per
+field and per entity, `data_model_validate` checks them, and every backend pack enforces them in the generated
+app (one small rule engine per language, fed by the same compiled rule data), with API tests for each rule.
+The frontend gets the same rules: forms check them before sending, and detail pages show workflow actions.
+
+| Rule | Where | Effect in the generated app |
+|---|---|---|
+| `min` / `max`, `min_length`, `pattern` (+ `example`) | field | 422 with a field message; form inputs get the same limits |
+| `date_rule`: `future`, `today_or_future`, `past`, `today_or_past` | date/datetime field | 422; the date picker blocks other days |
+| `access`: `create_only`, `read_only` | field | left out of update (or all) request bodies; 422 if sent |
+| `write_roles` | field | 403 for other roles; the form hides the field from them |
+| `workflow` (`field`, `initial`, `transitions` with `from`, `to`, `roles`, `label`) | entity | the state is server-set; `api_crud_design` adds `POST <item>/transitions/<name>` per action (403 wrong role, 409 wrong state); buttons on the detail page |
+| `computed` (`field`, `expression` over number fields and `relation.field`, `+ - * /`) | entity | recalculated on every write; clients cannot set it |
+| `checks` (`relation`, `field`, `equals`, `message`, `on`) | entity | 422 when the referenced record does not match, e.g. "product must be available" |
+
+Example (a bakery order): quantity 1-50, pickup date in the future, `total = quantity * product.price`, the
+product must be available, staff move an order new -> baking -> ready, a customer may only cancel a new one.
+
 ## What Phase 3 provides (backend and database)
 
 The backend is **generated from the design records**: the data model and the API design. Routes therefore

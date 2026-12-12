@@ -134,8 +134,6 @@ export interface UserUpdate {
   full_name?: string;
   role?: "customer" | "staff";
   is_active?: boolean;
-  /** Plain-text password (min 8 characters); stored hashed */
-  password?: string;
 }
 
 export interface ValidationError {

@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from sdlc_forge.core.errors import SDLCError
 from sdlc_forge.db.models import DataEntity, Project
+from sdlc_forge.services import rules as rules_svc
 from sdlc_forge.services.common import NotFoundError, to_dict
 
 FIELD_TYPES = (
@@ -162,6 +163,7 @@ def _norm_field(f: dict[str, Any]) -> dict[str, Any]:
         "enum_values": list(f.get("enum_values") or []),
         "precision": f.get("precision"),
         "scale": f.get("scale"),
+        **rules_svc.norm_field(f),
     }
     if out["type"] == "email" and out["max_length"] is None:
         out["max_length"] = 320
@@ -220,6 +222,7 @@ def upsert_entities(
         ]
         ent.timestamps = bool(spec.get("timestamps", True))
         ent.soft_delete = bool(spec.get("soft_delete", False))
+        ent.rules = rules_svc.norm_entity(spec)
     removed = []
     if replace:
         keep = set(names)
@@ -266,8 +269,20 @@ def columns(ent: DataEntity, by_name: dict[str, DataEntity]) -> list[dict[str, A
             "generated": True,
         }
     ]
+    controlled, once = rules_svc.server_set(ent), rules_svc.create_only(ent)
+    workflow = (getattr(ent, "rules", None) or {}).get("workflow") or {}
     for f in ent.fields:
-        cols.append({**f, "primary_key": False, "generated": False})
+        if f["name"] == workflow.get("field") and f.get("default") is None:
+            f = {**f, "default": workflow.get("initial")}
+        cols.append(
+            {
+                **f,
+                "primary_key": False,
+                "generated": False,
+                "server_set": f["name"] in controlled,
+                "create_only": f["name"] in once,
+            }
+        )
     for r in ent.relations:
         if r["kind"] in ("many_to_one", "one_to_one"):
             target = by_name.get(r["target"])
@@ -477,6 +492,7 @@ def validate(s: Session, project: Project) -> dict[str, Any]:
                         f"one_to_many {rn!r} needs a many_to_one from {tgt.name} back to {e.name}",
                     )
                 )
+        issues += rules_svc.validate(e, by_name)
         col_names = {c["name"] for c in columns(e, by_name)}
         for idx in e.indexes:
             missing = [c for c in idx["columns"] if c not in col_names]
@@ -573,6 +589,18 @@ def _prop(c: dict[str, Any]) -> dict[str, Any]:
         p["maxLength"] = int(c["max_length"])
     if c.get("description"):
         p["description"] = c["description"]
+    if c.get("min") is not None and p.get("type") in ("integer", "number"):
+        p["minimum"] = c["min"]
+    if c.get("max") is not None and p.get("type") in ("integer", "number"):
+        p["maximum"] = c["max"]
+    if c.get("min_length") is not None and p.get("type") == "string":
+        p["minLength"] = int(c["min_length"])
+    if c.get("pattern") and p.get("type") == "string":
+        p["pattern"] = c["pattern"]
+    if c.get("server_set"):
+        p["readOnly"] = True
+    if c.get("write_roles"):
+        p["x-write-roles"] = list(c["write_roles"])
     if c.get("default") is not None:
         p["default"] = c["default"]
     if c.get("nullable"):
@@ -587,6 +615,14 @@ def is_secret(name: str) -> bool:
     return name in SECRET_FIELDS
 
 
+def is_writable(c: dict[str, Any], mode: str) -> bool:
+    """Whether clients send this column in a create ("create") or update ("update") body: not generated,
+    not set by the server (read_only, workflow state, calculated) and, for updates, not create_only."""
+    if c.get("generated") or c.get("server_set"):
+        return False
+    return not (mode == "update" and c.get("create_only"))
+
+
 def openapi_schemas(s: Session, project: Project) -> dict[str, Any]:
     ents = _entities(s, project)
     by_name = {e.name: e for e in ents}
@@ -595,7 +631,8 @@ def openapi_schemas(s: Session, project: Project) -> dict[str, Any]:
         cols = columns(e, by_name)
         # Password hashes are never exposed; clients send a plain `password` that the service hashes.
         visible = [c for c in cols if not is_secret(c["name"])]
-        writable = [c for c in visible if not c.get("generated")]
+        writable = [c for c in visible if is_writable(c, "create")]
+        updatable = [c for c in visible if is_writable(c, "update")]
         if any(is_secret(c["name"]) for c in cols):
             writable.append(
                 {
@@ -640,7 +677,7 @@ def openapi_schemas(s: Session, project: Project) -> dict[str, Any]:
         schemas[f"{e.name}Update"] = {
             "type": "object",
             "description": "Partial update; every field is optional.",
-            "properties": {**{c["name"]: _prop(c) for c in writable}, **links},
+            "properties": {**{c["name"]: _prop(c) for c in updatable}, **links},
         }
         schemas[f"{e.name}List"] = {
             "type": "object",

@@ -20,6 +20,7 @@ AUTH_OPS = {"auth_register", "auth_login", "auth_refresh", "auth_me"}
 HEALTH_PATHS = {"/healthz", "/readyz", "/metrics"}
 _PARAM_RE = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 _REF_RE = re.compile(r"^([A-Z][A-Za-z0-9]*)\.(read|list|create|update)$")
+_TRANSITION_RE = re.compile(r"/transitions/([a-z][a-z0-9_]*)$")
 
 
 def ident(name: str) -> str:
@@ -122,6 +123,8 @@ class EntityRoutes:
     get: ApiEndpoint | None = None
     update: ApiEndpoint | None = None
     delete: ApiEndpoint | None = None
+    #: workflow action name -> its POST .../transitions/<name> endpoint
+    transitions: dict[str, ApiEndpoint] = field(default_factory=dict)
 
     def all(self) -> builtins.list[tuple[str, ApiEndpoint]]:
         return [
@@ -183,6 +186,19 @@ def classify(endpoints: list[ApiEndpoint], entities: list[DataEntity], auth_enab
         elif ep.method == "DELETE" and has_param and ep.request_body is None:
             pending_delete.append(ep)
             continue
+        elif (
+            ep.method == "POST"
+            and resp
+            and resp[1] == "read"
+            and has_param
+            and ep.request_body is None
+            and (step := _TRANSITION_RE.search(ep.path))
+            and resp[0] in by_name
+            and step.group(1) in _transition_names(by_name[resp[0]])
+            and step.group(1) not in routes(resp[0]).transitions
+        ):
+            routes(resp[0]).transitions[step.group(1)] = ep
+            continue
         if slot and slot[1] in by_name and getattr(routes(slot[1]), slot[0]) is None:
             setattr(routes(slot[1]), slot[0], ep)
             if slot[0] in ("get", "update"):
@@ -201,6 +217,11 @@ def classify(endpoints: list[ApiEndpoint], entities: list[DataEntity], auth_enab
         else:
             out.custom.append(ep)
     return out
+
+
+def _transition_names(ent: DataEntity) -> set[str]:
+    workflow = (getattr(ent, "rules", None) or {}).get("workflow") or {}
+    return {t["name"] for t in workflow.get("transitions") or []}
 
 
 # ---- models ----------------------------------------------------------------------------
@@ -434,7 +455,8 @@ def build_schema(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
     cols = datamodel.columns(ent, by_name)
     visible = [c for c in cols if not datamodel.is_secret(c["name"])]
     has_password = len(visible) != len(cols)
-    writable = [c for c in visible if not c.get("generated")]
+    writable = [c for c in visible if datamodel.is_writable(c, "create")]
+    updatable = [c for c in visible if datamodel.is_writable(c, "update")]
     needs: set[str] = set()
 
     def field_line(c: dict[str, Any], *, optional: bool, read: bool) -> str:
@@ -486,7 +508,7 @@ def build_schema(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
         return f"    {c['name']}: {ann}" + (f" = {default}" if default is not None else "")
 
     create = [field_line(c, optional=False, read=False) for c in writable]
-    update = [field_line(c, optional=True, read=False) for c in writable]
+    update = [field_line(c, optional=True, read=False) for c in updatable]
     if has_password:
         needs.add("field")
         create.append("    password: str = Field(min_length=8, max_length=128)")
@@ -759,9 +781,24 @@ def build_router(routes: EntityRoutes) -> str:
                 f"    {svc}.delete({pid})",
             ]
         lines += ["", ""]
+    for name, ep in sorted(routes.transitions.items()):
+        params = _PARAM_RE.findall(ep.path)
+        pid = params[0] if params else "obj_id"
+        schemas.add("Read")
+        lines += [
+            _decorator(ep, f"response_model={n}Read, ", user_param=True),
+            f"def {ident(ep.operation_id)}({pid}: {id_t}, db: DbSession, user: CurrentUser) -> Any:",
+            f"    return {n}Service(db, user).transition({pid}, {name!r})",
+            "",
+            "",
+        ]
+    uses_user = uses_user or bool(routes.transitions)
+    uses_roles = uses_roles or any(ep.roles for ep in routes.transitions.values())
+    needs_depends = needs_depends or uses_roles
+    has_item = bool(routes.get or routes.update or routes.delete or routes.transitions)
     deps = (
         ["DbSession"]
-        + (["IntId"] if ent.id_type != "uuid" and (routes.get or routes.update or routes.delete) else [])
+        + (["IntId"] if ent.id_type != "uuid" and has_item else [])
         + (["Page"] if routes.list else [])
         + (["CurrentUser"] if uses_user else [])
         + (["require_roles"] if uses_roles else [])
@@ -790,7 +827,7 @@ def build_router(routes: EntityRoutes) -> str:
     head += [
         f"from app.services.{module_name(ent)} import {n}Service",
         "",
-        f"router = APIRouter(tags=[{(routes.all()[0][1].tags or [ent.table_name.title()])[0]!r}])",
+        f"router = APIRouter(tags=[{((routes.all() or list(routes.transitions.items()))[0][1].tags or [ent.table_name.title()])[0]!r}])",
         "",
         "",
     ]
@@ -873,9 +910,58 @@ def build_api_router(entity_modules: list[str], auth: bool, custom: bool) -> str
 # ---- test data -------------------------------------------------------------------------
 
 
+def _bounded(c: dict[str, Any], base: float) -> float:
+    """``base`` moved inside the field's min/max (factories and seeds must satisfy the business rules)."""
+    lo, hi = c.get("min"), c.get("max")
+    if lo is not None and base < float(lo):
+        base = float(lo)
+    if hi is not None and base > float(hi):
+        base = float(hi)
+    return base
+
+
+def _date_offset(c: dict[str, Any]) -> int | None:
+    """Days from today for a field with a relative date rule (None: no rule)."""
+    return {"future": 30, "today_or_future": 30, "past": -30, "today_or_past": -30}.get(
+        c.get("date_rule") or ""
+    )
+
+
 def _value(c: dict[str, Any], *, json_mode: bool, unique_n: str = "n") -> str:
     t, name = c["type"], c["name"]
     max_len = int(c.get("max_length") or 255)
+    if c.get("example") is not None and t in ("string", "text", "email", "url"):
+        return repr(str(c["example"]))
+    if t in ("date", "datetime") and (_date_offset(c) is not None or c.get("min") or c.get("max")):
+        days = _date_offset(c)
+        if days is not None:
+            expr = (
+                f"(date.today() + timedelta(days={days}))"
+                if t == "date"
+                else f"(datetime.now(UTC) + timedelta(days={days}))"
+            )
+        else:
+            iso = str(c.get("min") or c.get("max"))
+            expr = f"date.fromisoformat({iso[:10]!r})" if t == "date" else f"datetime.fromisoformat({iso!r})"
+        return f"{expr}.isoformat()" if json_mode else expr
+    if t in ("integer", "bigint") and (c.get("min") is not None or c.get("max") is not None):
+        lo, hi = c.get("min"), c.get("max")
+        expr = unique_n
+        if lo is not None:
+            expr = f"max({int(float(lo))}, {expr})"
+        if hi is not None:
+            expr = f"min({int(float(hi))}, {expr})"
+        return expr
+    if t == "decimal" and (c.get("min") is not None or c.get("max") is not None):
+        scale = int(c.get("scale") or 2)
+        text = f"{_bounded(c, 12.5):.{scale}f}"
+        return repr(text) if json_mode else f"Decimal({text!r})"
+    if t == "float" and (c.get("min") is not None or c.get("max") is not None):
+        return repr(_bounded(c, 1.5))
+    if t in ("string", "text") and c.get("min_length"):
+        need = int(c["min_length"])
+        base = f'f"{name}-{{{unique_n}}}"' if t == "string" else f'f"{name} text {{{unique_n}}}"'
+        return f'{base}.ljust({need}, "x")[:{max_len}]'
     if t == "enum":
         default = c.get("default")
         return repr(default if default is not None else (c.get("enum_values") or ["x"])[0])
@@ -942,7 +1028,7 @@ def build_factories(entities: list[DataEntity], by_name: dict[str, DataEntity]) 
         "",
         "import itertools",
         "import uuid  # noqa: F401",
-        "from datetime import UTC, date, datetime, time  # noqa: F401",
+        "from datetime import UTC, date, datetime, time, timedelta  # noqa: F401",
         "from decimal import Decimal  # noqa: F401",
         "from typing import Any",
         "",
@@ -986,7 +1072,10 @@ def build_factories(entities: list[DataEntity], by_name: dict[str, DataEntity]) 
                 payload.append('    data["password"] = TEST_PASSWORD')
                 continue
             rows.append(f"    data[{c['name']!r}] = {_value(c, json_mode=False)}")
-            payload.append(f"    data[{c['name']!r}] = {_value(c, json_mode=True)}")
+            # the API rejects fields only the server sets; role-restricted optional fields stay unset
+            restricted = c.get("write_roles") and (c.get("nullable") or c.get("default") is not None)
+            if not c.get("server_set") and not restricted:
+                payload.append(f"    data[{c['name']!r}] = {_value(c, json_mode=True)}")
         lines += [
             "",
             f"def make_{fn}(db: Session, **overrides: Any) -> {e.name}:",
@@ -1048,9 +1137,17 @@ def build_entity_tests(
     on and the entity has an owner: the tests then act as the owner and also prove other users get 404s."""
     ent = routes.entity
     fn = datamodel.snake(ent.name)
-    cols = [c for c in datamodel.columns(ent, by_name) if not c.get("generated")]
+    cols = [c for c in datamodel.columns(ent, by_name) if datamodel.is_writable(c, "create")]
     plain = [c for c in cols if not c.get("foreign_key") and not datamodel.is_secret(c["name"])]
-    comparable = [c["name"] for c in plain if c["type"] in _COMPARABLE]
+    comparable = [c["name"] for c in plain if c["type"] in _COMPARABLE and not c.get("write_roles")]
+    # fields a plain update may change: no role restriction, no value rules that a fixed new value could break
+    free = [
+        c
+        for c in plain
+        if datamodel.is_writable(c, "update")
+        and not c.get("write_roles")
+        and not any(c.get(k) not in (None, "") for k in ("min", "max", "min_length", "pattern", "date_rule"))
+    ]
     owner_col, bypass = ownership if ownership else (None, [])
     required_fk = sorted(
         (c for c in cols if c.get("foreign_key") and not c.get("nullable")),
@@ -1089,7 +1186,12 @@ def build_entity_tests(
         args += [f"{k}={v}" for k, v in extra.items()]
         return f"{fn}_payload(db{''.join(', ' + a for a in args)})"
 
-    needs_headers_for = owner_col is not None or any(ep.roles for _, ep in routes.all())
+    needs_headers_for = (
+        owner_col is not None
+        or any(ep.roles for _, ep in routes.all())
+        or bool(routes.transitions)
+        or any(f.get("write_roles") for f in ent.fields)
+    )
     fixtures = f"client: {flavor.client_type}, db: {flavor.db_type}, auth_headers: dict[str, str]" + (
         ", headers_for: Callable[..., dict[str, str]]" if needs_headers_for else ""
     )
@@ -1097,6 +1199,10 @@ def build_entity_tests(
     factory_imports = {f"make_{fn}", f"{fn}_payload"}
     if owner_col:
         factory_imports.add("make_user")
+    for check in (getattr(ent, "rules", None) or {}).get("checks") or []:
+        rel = next((r for r in ent.relations if r["name"] == check["relation"]), None)
+        if rel is not None and rel["target"] in by_name:
+            factory_imports.add(f"make_{datamodel.snake(rel['target'])}")
     for r in m2m:
         factory_imports.add(f"make_{datamodel.snake(r['target'])}")
     out = [
@@ -1104,6 +1210,7 @@ def build_entity_tests(
         "from __future__ import annotations",
         "",
         "from collections.abc import Callable  # noqa: F401",
+        "from datetime import UTC, date, datetime, timedelta  # noqa: F401",
         "",
         *[i for i in flavor.imports if not i.startswith("from tests")],
         *([""] if any(not i.startswith("from tests") for i in flavor.imports) else []),
@@ -1224,8 +1331,8 @@ def build_entity_tests(
     if routes.update:
         ep = routes.update
         verb = "patch" if ep.method == "PATCH" else "put"
-        target = next((c for c in plain if c["type"] in _UPDATABLE and not c.get("unique")), None) or next(
-            (c for c in plain if c["type"] in _UPDATABLE), None
+        target = next((c for c in free if c["type"] in _UPDATABLE and not c.get("unique")), None) or next(
+            (c for c in free if c["type"] in _UPDATABLE), None
         )
         if target is not None:
             t = target["type"]
@@ -1247,7 +1354,9 @@ def build_entity_tests(
                 f"    assert r.json()[{target['name']!r}] == {new}",
                 "",
             ]
-        required_plain = next((c for c in plain if not c.get("nullable")), None)
+        required_plain = next(
+            (c for c in plain if not c.get("nullable") and datamodel.is_writable(c, "update")), None
+        )
         if required_plain is not None:
             out += [
                 "",
@@ -1283,6 +1392,9 @@ def build_entity_tests(
                 "    assert r.status_code == 403",
                 "",
             ]
+    out += _rule_tests(
+        ent, routes, by_name, fn, fixtures, owner_col, bypass, user_roles_default, url, payload, me, hdr, mine
+    )
     if owner_col is not None:
         out += _ownership_tests(
             routes, flavor, fn, fixtures, owner_col, bypass, user_roles_default, user_json, url, payload
@@ -1290,6 +1402,252 @@ def build_entity_tests(
     for r in m2m:
         out += _m2m_tests(routes, r, by_name, fn, fixtures, hdr, me, mine, payload, url, flavor.refresh)
     return "\n".join(out).rstrip() + "\n"
+
+
+def _bad_values(c: dict[str, Any]) -> list[tuple[str, str]]:
+    """(why, Python JSON value) pairs that break the field's rules."""
+    out: list[tuple[str, str]] = []
+    t = c["type"]
+    if t in ("integer", "bigint", "float", "decimal"):
+        for key, delta in (("min", -1), ("max", 1)):
+            if c.get(key) is None:
+                continue
+            bad = float(c[key]) + delta
+            if t in ("integer", "bigint"):
+                out.append((key, str(int(bad))))
+            elif t == "decimal":
+                out.append((key, repr(f"{bad:.{int(c.get('scale') or 2)}f}")))
+            else:
+                out.append((key, repr(bad)))
+    if t in ("date", "datetime"):
+        rule = c.get("date_rule")
+        if rule in ("future", "today_or_future"):
+            out.append((rule, "(date.today() - timedelta(days=2)).isoformat()"))
+        elif rule in ("past", "today_or_past"):
+            out.append((rule, "(date.today() + timedelta(days=2)).isoformat()"))
+    if t in ("string", "text", "email", "url") and c.get("min_length") and t in ("string", "text"):
+        out.append(("min_length", repr("x" * (int(c["min_length"]) - 1))))
+    if c.get("pattern") and t in ("string", "text"):
+        for candidate in ("#", "!!", " "):
+            if re.fullmatch(c["pattern"], candidate) is None:
+                out.append(("pattern", repr(candidate)))
+                break
+    return out
+
+
+def _other_value(c: dict[str, Any], current: Any) -> str | None:
+    """A JSON value different from ``current`` that satisfies the field's own value rules."""
+    t = c["type"]
+    if t == "enum":
+        return next((repr(v) for v in c.get("enum_values") or [] if v != current), None)
+    if t == "boolean":
+        return repr(not bool(current))
+    if t in ("integer", "bigint"):
+        lo, hi = c.get("min"), c.get("max")
+        value = int(float(hi)) if hi is not None else (int(float(lo)) + 1 if lo is not None else 4242)
+        return str(value)
+    if t == "decimal":
+        return repr(f"{_bounded(c, 7.25):.{int(c.get('scale') or 2)}f}")
+    if t in ("string", "text") and not c.get("pattern"):
+        return repr("changed".ljust(int(c.get("min_length") or 0), "x"))
+    return None
+
+
+def _rule_tests(
+    ent: DataEntity,
+    routes: EntityRoutes,
+    by_name: dict[str, DataEntity],
+    fn: str,
+    fixtures: str,
+    owner_col: str | None,
+    bypass: list[str],
+    role_default: str | None,
+    url: Any,
+    payload: Any,
+    me: Any,
+    hdr: Any,
+    mine: Any,
+) -> list[str]:
+    """API tests for the entity's business rules (field rules, server-set fields, who may set a field,
+    workflow actions and checks on referenced records)."""
+    out: list[str] = []
+    rules = getattr(ent, "rules", None) or {}
+    cols = {c["name"]: c for c in datamodel.columns(ent, by_name)}
+    if routes.create:
+        ep = routes.create
+        cases = [
+            (name, why, bad)
+            for name, c in cols.items()
+            if datamodel.is_writable(c, "create") and not c.get("foreign_key")
+            for why, bad in _bad_values(c)
+        ]
+        if cases:
+            out += [
+                "",
+                f"def test_create_{fn}_enforces_field_rules({fixtures}) -> None:",
+                *me(ep),
+                "    cases = [",
+                *[f"        ({name!r}, {why!r}, {bad})," for name, why, bad in cases],
+                "    ]",
+                "    for field, why, bad in cases:",
+                f"        body = {payload()}",
+                "        body[field] = bad",
+                f"        r = client.post({url(ep)}, json=body, headers={hdr(ep)})",
+                "        assert r.status_code == 422, (field, why, r.text)",
+                "",
+            ]
+        controlled = [n for n, c in cols.items() if c.get("server_set")]
+        if controlled:
+            out += [
+                "",
+                f"def test_create_{fn}_rejects_server_set_fields({fixtures}) -> None:",
+                *me(ep),
+                "    cases = [",
+                *[f"        ({n!r}, {_server_value(cols[n])})," for n in controlled],
+                "    ]",
+                "    for field, value in cases:",
+                f"        body = {payload()}",
+                "        body[field] = value",
+                f"        r = client.post({url(ep)}, json=body, headers={hdr(ep)})",
+                "        assert r.status_code == 422, (field, r.text)",
+                "",
+            ]
+        for check in rules.get("checks") or []:
+            rel = next((r for r in ent.relations if r["name"] == check["relation"]), None)
+            target = by_name.get(rel["target"]) if rel else None
+            tcol = next((f for f in target.fields if f["name"] == check["field"]), None) if target else None
+            if target is None or tcol is None or "create" not in check["on"]:
+                continue
+            other = _other_value(tcol, check["equals"])
+            if other is None:
+                continue
+            out += [
+                "",
+                f"def test_create_{fn}_checks_{check['relation']}_{check['field']}({fixtures}) -> None:",
+                *me(ep),
+                f"    parent = make_{datamodel.snake(target.name)}(db, {check['field']}={_py_literal(other)})",
+                f"    body = {payload()}",
+                f"    body[{(check['relation'] + '_id')!r}] = {'str(parent.id)' if target.id_type == 'uuid' else 'parent.id'}",
+                f"    r = client.post({url(ep)}, json=body, headers={hdr(ep)})",
+                "    assert r.status_code == 422, r.text",
+                "",
+            ]
+    if routes.update:
+        ep = routes.update
+        verb = "patch" if ep.method == "PATCH" else "put"
+        controlled = [n for n, c in cols.items() if c.get("server_set") or c.get("create_only")]
+        if controlled:
+            c = cols[controlled[0]]
+            out += [
+                "",
+                f"def test_update_{fn}_rejects_server_set_fields({fixtures}) -> None:",
+                *me(ep),
+                f"    obj = {mine()}",
+                f"    r = client.{verb}({url(ep, 'obj')}, json={{{controlled[0]!r}: {_server_value(c)}}}, headers={hdr(ep)})",
+                "    assert r.status_code == 422, r.text",
+                "",
+            ]
+        actor = _actor_role(ep, owner_col, bypass, role_default)
+        for name, c in cols.items():
+            roles = c.get("write_roles") or []
+            if not roles or not datamodel.is_writable(c, "update") or actor is None or actor in roles:
+                continue
+            new = _other_value(c, c.get("default"))
+            if new is None:
+                continue
+            out += [
+                "",
+                f"def test_update_{fn}_{name}_needs_role({fixtures}) -> None:",
+                *me(ep),
+                f"    obj = {mine()}",
+                f"    r = client.{verb}({url(ep, 'obj')}, json={{{name!r}: {new}}}, headers={hdr(ep)})",
+                "    assert r.status_code == 403, r.text",
+                "",
+            ]
+    workflow = rules.get("workflow")
+    if workflow and routes.transitions:
+        field_name = workflow["field"]
+        states = cols[field_name].get("enum_values") or []
+        for t in workflow["transitions"]:
+            step_ep = routes.transitions.get(t["name"])
+            if step_ep is None:
+                continue
+            allowed = t["roles"][0] if t["roles"] else None
+            src = t["from"][0]
+            as_owner = owner_col is not None and (allowed is None or allowed not in bypass)
+            owner_arg = f", {owner_col}=me.id" if as_owner else ""
+
+            def make(state: str, owner_arg: str = owner_arg) -> str:
+                return f"make_{fn}(db{owner_arg}, {field_name}={state!r})"
+
+            if as_owner:
+                setup = [f"    me = make_user(db{f', role={allowed!r}' if allowed else ''})"]
+                headers = "headers_for(user=me)"
+            else:
+                setup = []
+                headers = f"headers_for(role={allowed!r})" if allowed else "auth_headers"
+            out += [
+                "",
+                f"def test_{t['name']}_{fn}({fixtures}) -> None:",
+                *setup,
+                f"    obj = {make(src)}",
+                f"    r = client.post({url(step_ep, 'obj')}, headers={headers})",
+                "    assert r.status_code == 200, r.text",
+                f"    assert r.json()[{field_name!r}] == {t['to']!r}",
+                "",
+            ]
+            wrong = next((x for x in states if x not in t["from"]), None)
+            if wrong is not None:
+                out += [
+                    "",
+                    f"def test_{t['name']}_{fn}_from_wrong_state({fixtures}) -> None:",
+                    *setup,
+                    f"    obj = {make(wrong)}",
+                    f"    r = client.post({url(step_ep, 'obj')}, headers={headers})",
+                    "    assert r.status_code == 409, r.text",
+                    "",
+                ]
+            if t["roles"] and role_default and role_default not in t["roles"]:
+                out += [
+                    "",
+                    f"def test_{t['name']}_{fn}_forbidden_without_role({fixtures}) -> None:",
+                    f"    obj = make_{fn}(db, {field_name}={src!r})",
+                    f"    r = client.post({url(step_ep, 'obj')}, headers=headers_for(role={role_default!r}))",
+                    "    assert r.status_code == 403, r.text",
+                    "",
+                ]
+    return out
+
+
+def _py_literal(json_value: str) -> str:
+    """A Python literal from a generated JSON-ish literal (they are the same here: repr of str/bool/int)."""
+    return json_value
+
+
+def _server_value(c: dict[str, Any]) -> str:
+    t = c["type"]
+    if t == "enum":
+        return repr((c.get("enum_values") or ["x"])[-1])
+    if t in ("integer", "bigint"):
+        return "1"
+    if t in ("float", "decimal"):
+        return repr("1.00") if t == "decimal" else "1.0"
+    if t == "boolean":
+        return "True"
+    return repr("x")
+
+
+def _actor_role(
+    ep: ApiEndpoint, owner_col: str | None, bypass: list[str], role_default: str | None
+) -> str | None:
+    """The role the generated tests act with on ``ep`` (see build_entity_tests.hdr)."""
+    if owner_col is not None:
+        if ep.roles:
+            return next((r for r in ep.roles if r not in bypass), ep.roles[0])
+        return role_default
+    if ep.roles:
+        return ep.roles[0]
+    return role_default
 
 
 def _ownership_tests(
@@ -1493,7 +1851,7 @@ def build_seed(entities: list[DataEntity], by_name: dict[str, DataEntity]) -> st
         "",
         "import argparse",
         "import uuid  # noqa: F401",
-        "from datetime import UTC, date, datetime, time  # noqa: F401",
+        "from datetime import UTC, date, datetime, time, timedelta  # noqa: F401",
         "from decimal import Decimal  # noqa: F401",
         "from typing import Any",
         "",

@@ -504,3 +504,22 @@ Each phase ends with a demo-able result and its own tests. Estimates assume one 
 4. **Deployment targets in v1:** Docker Compose local staging/prod (recommended baseline) plus which, if any, cloud or Kubernetes target.
 5. **Issue tracking:** internal tracker only (recommended for v1) vs syncing to Jira or GitHub Issues.
 6. **Where it lives:** `D:\My_reaL_PROJECTS\sdlc-mcp-server` for the server and `D:\My_reaL_PROJECTS\workspace` for generated projects.
+
+## Requirements-driven delivery (roadmap agreed 2026-12-12)
+
+SDLC Forge stays an MCP server only: an external agent drives it, proposes designs and does the work through
+its tools; the server validates, enforces, generates and tracks coverage. It never calls an LLM itself.
+
+- **A. Business rules in the design.** *(Built 2026-12-12: field rules, create-only/read-only fields, write
+  roles, status workflows with per-action endpoints and roles, calculated fields and checks on referenced
+  records; enforced by FastAPI, Django and Express, mirrored in React and Next.js, with generated tests.)*
+- **C. UX phase.** Personas, journeys and a screen list derived from stories; screen types (catalogue,
+  detail, multi-step form, dashboard, board, calendar); a design system (tokens, light/dark); wireframes;
+  readable labels and realistic seed data; an accessibility check and per-screen screenshots.
+- **B. Requirements to design.** A design proposal format (entities, rules, endpoints, roles, screens linked to
+  stories), `design_apply`, and a traceability gate: no must-have story without endpoint, screen and test.
+- **D. Acceptance tests from criteria.** Given/When/Then to real API and Playwright tests, required by the
+  release gate.
+- **E. Delivery flow.** Team-by-team stages (analyst, architect, UX, backend, frontend, QA, DevOps, release)
+  with exit gates, approval points and a status board.
+- **F. Proof run.** A sample app from written requirements through CI, staging, release and handover.

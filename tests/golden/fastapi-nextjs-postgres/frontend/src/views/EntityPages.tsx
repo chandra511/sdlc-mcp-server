@@ -10,7 +10,7 @@ import { useAuth } from "../auth/AuthContext";
 import { FieldInput } from "../components/FieldInput";
 import { RelatedValue } from "../components/RelatedValue";
 import { ErrorBanner, Pagination, Spinner } from "../components/ui";
-import { canDo, formatValue, initialValues, toPayload, type Entity, type FieldMeta, type FormValues, type Row } from "../meta";
+import { availableTransitions, canDo, canWrite, formatValue, initialValues, toPayload, type Entity, type FieldMeta, type FormValues, type Row } from "../meta";
 
 const PAGE_SIZE = 20;
 
@@ -110,9 +110,14 @@ export function EntityDetailPage({ entity, id }: { entity: Entity; id: string })
       router.push(entity.route);
     },
   });
+  const act = useMutation({
+    mutationFn: (name: string) => entity.api.transition!(id, name),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: [entity.name] }),
+  });
   if (item.isLoading) return <Spinner />;
   if (item.error) return <ErrorBanner error={item.error} />;
   const row = item.data!;
+  const actions = entity.api.transition ? availableTransitions(entity, row, user) : [];
   return (
     <section>
       <header className="page-header">
@@ -132,7 +137,16 @@ export function EntityDetailPage({ entity, id }: { entity: Entity; id: string })
           )}
         </div>
       </header>
-      <ErrorBanner error={remove.error} />
+      <ErrorBanner error={remove.error ?? act.error} />
+      {actions.length > 0 && (
+        <div className="toolbar workflow" role="group" aria-label="Actions">
+          {actions.map((t) => (
+            <button key={t.name} type="button" className="button primary" disabled={act.isPending} onClick={() => act.mutate(t.name)}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
       <dl className="details">
         {entity.detailFields.map((f) => (
           <div key={f.name}>
@@ -161,7 +175,9 @@ function EntityForm({ entity, mode, id, row }: { entity: Entity; mode: "create" 
   const { user } = useAuth();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const fields: FieldMeta[] = mode === "create" ? entity.createFields : entity.updateFields;
+  const fields: FieldMeta[] = (mode === "create" ? entity.createFields : entity.updateFields).filter((f) =>
+    canWrite(f, user),
+  );
   const visible = fields.filter((f) => !f.reference?.currentUser);
   const [original] = useState<FormValues>(() => initialValues(fields, row));
   const [values, setValues] = useState<FormValues>(original);

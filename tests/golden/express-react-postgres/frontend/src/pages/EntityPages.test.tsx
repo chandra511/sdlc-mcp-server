@@ -8,10 +8,25 @@ import { describe, expect, it, vi } from "vitest";
 
 import { AuthProvider } from "../auth/AuthContext";
 import { ENTITIES } from "../entities";
-import type { Entity, EntityApi, FieldMeta, Row } from "../meta";
+import { canWrite, dateBounds, type Entity, type EntityApi, type FieldMeta, type Row } from "../meta";
 import { EntityFormPage, EntityListPage } from "./EntityPages";
 
 function sample(field: FieldMeta, n: number): string | boolean {
+  // values that satisfy the field's business rules (min/max, dates, length, pattern)
+  if (field.example !== undefined && field.example !== null) return String(field.example);
+  if (field.type === "date" && (field.dateRule || field.min !== undefined || field.max !== undefined)) {
+    const { min, max } = dateBounds(field);
+    return min ?? max ?? "<date>";
+  }
+  if (["integer", "bigint", "float", "decimal"].includes(field.type) && (field.min !== undefined || field.max !== undefined)) {
+    let v = field.type === "decimal" ? 12.5 : field.type === "float" ? 1.5 : n;
+    if (field.min !== undefined) v = Math.max(v, Number(field.min));
+    if (field.max !== undefined) v = Math.min(v, Number(field.max));
+    return field.type === "decimal" ? v.toFixed(2) : String(v);
+  }
+  if (field.minLength && (field.type === "string" || field.type === "text")) {
+    return `${field.name} ${n}`.padEnd(field.minLength, "x").slice(0, field.maxLength ?? 255);
+  }
   switch (field.type) {
     case "boolean": return true;
     case "integer": case "bigint": case "reference": return String(n);
@@ -74,7 +89,7 @@ describe.each(listable.map((e) => [e.name, e] as const))("%s list page", (_name,
 });
 
 describe.each(creatable.map((e) => [e.name, e] as const))("%s create form", (_name, entity) => {
-  const visible = entity.createFields.filter((f) => !f.reference?.currentUser);
+  const visible = entity.createFields.filter((f) => !f.reference?.currentUser && canWrite(f, null));
 
   it("flags missing required fields without calling the API", async () => {
     const create = vi.spyOn(entity.api as Required<EntityApi>, "create").mockResolvedValue(row(entity, 1));
@@ -130,7 +145,7 @@ describe.each(linking)("%s multi-select", (_name, entity, field) => {
     const create = vi.spyOn(entity.api as Required<EntityApi>, "create").mockResolvedValue(row(entity, 9));
     wrap(<EntityFormPage entity={entity} mode="create" />, `${entity.route}/new`, `${entity.route}/new`);
     await screen.findByRole("button", { name: "Create" });
-    for (const f of entity.createFields.filter((x) => !x.reference?.currentUser && x.type !== "references" && x.type !== "boolean")) {
+    for (const f of entity.createFields.filter((x) => !x.reference?.currentUser && canWrite(x, null) && x.type !== "references" && x.type !== "boolean")) {
       const input = screen.getByLabelText(new RegExp(`^${f.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
       if (input.tagName === "SELECT") await userEvent.selectOptions(input, String(sample(f, 4)));
       else await userEvent.type(input, String(sample(f, 4)).replace(/[{[]/g, (c) => c + c));

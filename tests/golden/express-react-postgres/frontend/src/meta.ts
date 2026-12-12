@@ -16,6 +16,29 @@ export interface FieldMeta {
   defaultValue?: string | number | boolean | null;
   reference?: { entity: string; currentUser?: boolean };
   unique?: boolean;
+  // business rules from the design (the server enforces them too)
+  min?: number | string;
+  max?: number | string;
+  minLength?: number;
+  pattern?: string;
+  dateRule?: "future" | "today_or_future" | "past" | "today_or_past";
+  /** roles allowed to set the field; the form hides it from everyone else */
+  writeRoles?: string[];
+  /** a realistic sample value from the design */
+  example?: string | number | boolean | null;
+}
+
+export interface TransitionMeta {
+  name: string;
+  label: string;
+  from: string[];
+  to: string;
+  roles: string[];
+}
+
+export interface WorkflowMeta {
+  field: string;
+  transitions: TransitionMeta[];
 }
 
 export interface OpMeta {
@@ -37,6 +60,7 @@ export interface EntityMeta {
   createFields: FieldMeta[];
   updateFields: FieldMeta[];
   ops: Partial<Record<OpName, OpMeta>>;
+  workflow?: WorkflowMeta;
 }
 
 export interface Page<T> {
@@ -54,6 +78,7 @@ export interface EntityApi {
   create?: (body: Record<string, unknown>) => Promise<Row>;
   update?: (id: string, body: Record<string, unknown>) => Promise<Row>;
   remove?: (id: string) => Promise<void>;
+  transition?: (id: string, name: string) => Promise<Row>;
 }
 
 export interface Entity extends EntityMeta {
@@ -74,6 +99,63 @@ export function canDo(entity: EntityMeta, op: OpName, user: CurrentUser | null):
   if ((meta.auth || meta.roles.length > 0) && !user) return false;
   if (meta.roles.length > 0 && !meta.roles.includes(String(user?.role ?? ""))) return false;
   return true;
+}
+
+/** Whether the user may set a field (fields with writeRoles are only for those roles). */
+export function canWrite(field: FieldMeta, user: CurrentUser | null): boolean {
+  if (!field.writeRoles || field.writeRoles.length === 0) return true;
+  return Boolean(user && field.writeRoles.includes(String(user.role ?? "")));
+}
+
+/** The workflow actions the user may run on a record in its current state. */
+export function availableTransitions(entity: EntityMeta, row: Row, user: CurrentUser | null): TransitionMeta[] {
+  const wf = entity.workflow;
+  if (!wf || !user) return [];
+  const state = String(row[wf.field] ?? "");
+  return wf.transitions.filter(
+    (t) => t.from.includes(state) && (t.roles.length === 0 || t.roles.includes(String(user.role ?? ""))),
+  );
+}
+
+function isoDay(offsetDays: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offsetDays);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+/** The earliest and latest day a date field accepts (for the date picker), from min/max and dateRule. */
+export function dateBounds(field: FieldMeta): { min?: string; max?: string } {
+  let min = field.min !== undefined ? String(field.min).slice(0, 10) : undefined;
+  let max = field.max !== undefined ? String(field.max).slice(0, 10) : undefined;
+  const later = (a: string | undefined, b: string) => (a === undefined || b > a ? b : a);
+  const earlier = (a: string | undefined, b: string) => (a === undefined || b < a ? b : a);
+  if (field.dateRule === "future") min = later(min, isoDay(1));
+  if (field.dateRule === "today_or_future") min = later(min, isoDay(0));
+  if (field.dateRule === "past") max = earlier(max, isoDay(-1));
+  if (field.dateRule === "today_or_past") max = earlier(max, isoDay(0));
+  return { min, max };
+}
+
+/** The message for a value that breaks the field's rules, or null. */
+export function ruleError(field: FieldMeta, value: unknown): string | null {
+  if (value === null || value === undefined || value === "") return null;
+  if (field.type === "date" || field.type === "datetime") {
+    const day = String(value).slice(0, 10);
+    const { min, max } = dateBounds(field);
+    if (min !== undefined && day < min) return field.dateRule?.includes("future") ? "Must be a future date" : `On or after ${min}`;
+    if (max !== undefined && day > max) return field.dateRule?.includes("past") ? "Must be a past date" : `On or before ${max}`;
+    return null;
+  }
+  if (["integer", "bigint", "float", "decimal"].includes(field.type)) {
+    const n = Number(value);
+    if (field.min !== undefined && n < Number(field.min)) return `At least ${field.min}`;
+    if (field.max !== undefined && n > Number(field.max)) return `At most ${field.max}`;
+    return null;
+  }
+  const text = String(value);
+  if (field.minLength !== undefined && text.length < field.minLength) return `At least ${field.minLength} characters`;
+  if (field.pattern && !new RegExp(`^(?:${field.pattern})$`).test(text)) return "Wrong format";
+  return null;
 }
 
 export function formatValue(field: FieldMeta, value: unknown): string {
@@ -226,6 +308,10 @@ export function toPayload(fields: FieldMeta[], values: FormValues, partial = fal
         break;
       default:
         payload[f.name] = text;
+    }
+    if (!errors[f.name]) {
+      const broken = ruleError(f, payload[f.name]);
+      if (broken) errors[f.name] = broken;
     }
   }
   return { payload, errors };

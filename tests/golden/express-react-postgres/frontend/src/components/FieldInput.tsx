@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { useAuth } from "../auth/AuthContext";
 import { entityByName } from "../entities";
-import { canDo, type FieldMeta, type FormValue } from "../meta";
+import { canDo, dateBounds, type FieldMeta, type FormValue } from "../meta";
 
 interface Props {
   field: FieldMeta;
@@ -71,6 +71,10 @@ export function FieldInput({ field, value, error, onChange }: Props) {
         inputMode={field.type === "decimal" ? "decimal" : undefined}
         step={field.type === "float" ? "any" : undefined}
         maxLength={field.maxLength}
+        minLength={field.minLength}
+        pattern={field.pattern}
+        min={field.type === "date" || field.type === "datetime" ? dateBounds(field).min : field.min}
+        max={field.type === "date" || field.type === "datetime" ? dateBounds(field).max : field.max}
         autoComplete={field.type === "password" ? "new-password" : field.type === "email" ? "email" : undefined}
         value={String(value)}
         onChange={(e) => onChange(e.target.value)}

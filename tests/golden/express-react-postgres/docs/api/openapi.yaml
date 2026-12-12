@@ -1023,10 +1023,6 @@ components:
         is_active:
           type: boolean
           default: true
-        password:
-          type: string
-          maxLength: 128
-          description: Plain-text password (min 8 characters); stored hashed
     UserList:
       type: object
       properties:
