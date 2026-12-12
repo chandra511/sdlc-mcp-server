@@ -122,7 +122,14 @@ def _ctx(project: Project, entities: list[DataEntity]) -> dict[str, Any]:
     ctx = pack(project).context(project, entities, default_db_url=url)
     ctx.setdefault("auth", be.get("auth") == "jwt")
     ctx.setdefault("default_db_url", url)
+    ctx["features"] = packs.feature_flags(be)
     return ctx
+
+
+def _static(project: Project, ctx: dict[str, Any]) -> list[GenFile]:
+    """The framework files plus the files of the enabled add-ons."""
+    bp = pack(project)
+    return list({f.path: f for f in bp.static_files(ctx) + bp.addon_files(ctx)}.values())
 
 
 def _write_dev_env(workspace: Workspace, project: Project, ctx: dict[str, Any]) -> str | None:
@@ -163,7 +170,7 @@ def scaffold(
     entities = _entities(s, project)
     ctx = _ctx(project, entities)
     ctx["default_db_url"] = url if db_engine == "sqlite" else dev_database_url(db_engine, project.slug)
-    files = pack(project).static_files(ctx)
+    files = _static(project, ctx)
     if db_engine == "postgresql":
         files.append(GenFile("deploy/compose.dev.yaml", _compose_dev(project, password), "owned"))
     report = CodeWriter(workspace, project.slug).write(files, dry_run=dry_run, force=force)
@@ -290,7 +297,7 @@ def generate(
     )
     # design_files() may replace a static placeholder (same path): the later file wins
     files = list(
-        {f.path: f for f in bp.static_files(_ctx(project, entities)) + bp.design_files(design)}.values()
+        {f.path: f for f in _static(project, _ctx(project, entities)) + bp.design_files(design)}.values()
     )
 
     writer = CodeWriter(workspace, project.slug)
@@ -477,6 +484,130 @@ def add_auth(
         "Registration creates users with the default role; roles are never taken from the request.",
         "Set SECRET_KEY (32+ random characters) in every non-dev environment.",
     ]
+    return out
+
+
+ADDON_INFO: dict[str, dict[str, Any]] = {
+    "jobs": {
+        "fastapi": "ARQ: app/jobs (enqueue), app/jobs/tasks.py (your tasks), app/worker.py",
+        "django": "Celery: app/celery.py, app/jobs (enqueue), app/jobs/tasks.py (your tasks)",
+        "express": "BullMQ: src/jobs/index.ts (enqueue), src/jobs/tasks.ts (your tasks), src/worker.ts",
+        "env": ["REDIS_URL", "JOBS_EAGER"],
+        "note": "Without REDIS_URL (development, tests) enqueue runs the task at once in the same process; "
+        "with it the task goes to Redis and the worker runs it.",
+    },
+    "cache": {
+        "fastapi": "app/core/cache.py: cache.get/set/delete and the @cached decorator (Redis or in memory)",
+        "django": "Django's cache framework (CACHES): RedisCache with REDIS_URL, LocMemCache without",
+        "express": "src/core/cache.ts: cache.get/set/del and cached() (ioredis or in memory)",
+        "env": ["REDIS_URL", "CACHE_DEFAULT_TTL"],
+        "note": "Without REDIS_URL the cache is in memory per process.",
+    },
+    "email": {
+        "fastapi": "app/core/email.py: send_email() over SMTP (smtplib), console or memory backends",
+        "django": "app/core/email.py: send_email() on Django's mail framework (EMAIL_* settings)",
+        "express": "src/core/email.ts: sendEmail() with nodemailer (SMTP), console or memory backends",
+        "env": [
+            "EMAIL_BACKEND",
+            "EMAIL_FROM",
+            "SMTP_HOST",
+            "SMTP_PORT",
+            "SMTP_USER",
+            "SMTP_PASSWORD",
+            "SMTP_STARTTLS",
+        ],
+        "note": "EMAIL_BACKEND is console by default (messages are logged, not sent); set it to smtp and "
+        "the SMTP_* values in staging and prod (SMTP_PASSWORD as a secret).",
+    },
+    "storage": {
+        "fastapi": "app/core/storage.py: storage.save/read/delete/exists/url (local folder or S3)",
+        "django": "Django STORAGES (FileSystemStorage or django-storages S3) and app/core/storage.py",
+        "express": "src/core/storage.ts: storage.save/read/remove/exists/url (local folder or S3)",
+        "env": [
+            "STORAGE_BACKEND",
+            "STORAGE_DIR",
+            "S3_BUCKET",
+            "S3_ENDPOINT_URL",
+            "S3_REGION",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+        ],
+        "note": "Keys are validated (no absolute paths or ..). S3_ENDPOINT_URL points at any S3-compatible "
+        "store, e.g. MinIO; AWS_SECRET_ACCESS_KEY belongs in the secret store.",
+    },
+}
+
+
+def add_feature(
+    s: Session,
+    workspace: Workspace,
+    project: Project,
+    feature: str,
+    *,
+    options: dict[str, Any] | None = None,
+    dry_run: bool,
+    force: bool,
+) -> dict[str, Any]:
+    """Enable one backend add-on (packs.ADDONS) and write its files; regenerates the framework files that
+    mention it (dependencies, settings, .env.example, Dockerfile)."""
+    if feature not in packs.ADDONS:
+        raise SDLCError(f"unknown add-on {feature!r}; one of {list(packs.ADDONS)}")
+    be = require_scaffold(project)
+    value: Any = True
+    if feature == "storage":
+        backend = (options or {}).get("backend", "local")
+        if backend not in packs.STORAGE_BACKENDS:
+            raise SDLCError(f"storage backend must be one of {list(packs.STORAGE_BACKENDS)}")
+        value = {"backend": backend}
+    features = dict(be.get("features") or {})
+    already = features.get(feature) == value
+    features[feature] = value
+    previous = be.get("features")
+    set_backend_state(project, features=features)
+    bp = pack(project)
+    try:
+        if _entities(s, project):
+            # with a design, regenerate everything: the static files include placeholders (record
+            # ownership rules) that only the design files fill in
+            files_out: dict[str, Any] = generate(s, workspace, project, dry_run=dry_run, force=force)
+        else:
+            files = _static(project, _ctx(project, []))
+            report = CodeWriter(workspace, project.slug).write(files, dry_run=dry_run, force=force)
+            files_out = report.as_dict(include_diffs=dry_run)
+    finally:
+        if dry_run:
+            set_backend_state(project, features=previous)
+    info = ADDON_INFO[feature]
+    out: dict[str, Any] = {
+        "feature": feature,
+        "framework": bp.framework,
+        "already_enabled": already,
+        "enabled": sorted(k for k in packs.ADDONS if features.get(k)),
+        "what": info[bp.framework],
+        "settings": info["env"],
+        "note": info["note"],
+        "files": files_out,
+    }
+    if feature == "storage":
+        out["backend"] = value["backend"]
+    steps = ["backend_install (new dependencies)", "backend_test (the add-on's tests run with the suite)"]
+    if feature in ("jobs", "cache") or (feature == "storage" and value["backend"] == "local"):
+        steps.append(
+            "compose_generate: compose environments get "
+            + {
+                "jobs": "a redis service and a worker service running " + " ".join(bp.worker_command),
+                "cache": "a redis service",
+                "storage": "an uploads volume for the local storage folder",
+            }[feature]
+        )
+    steps.append(
+        "config_set / secret_set for the settings above in staging and prod; Kubernetes and cloud "
+        "environments are not given Redis or a worker: point REDIS_URL at a managed Redis and run the "
+        "worker command as its own deployment"
+        if feature in ("jobs", "cache")
+        else "config_set / secret_set for the settings above in staging and prod"
+    )
+    out["next_steps"] = steps
     return out
 
 

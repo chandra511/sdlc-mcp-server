@@ -21,6 +21,15 @@ dependencies = [
 {% if auth %}
     "pyjwt>=2.8",
 {% endif %}
+{% if features.redis %}
+    "redis>=5.0",
+{% endif %}
+{% if features.jobs %}
+    "celery>=5.4",
+{% endif %}
+{% if features.storage == "s3" %}
+    "django-storages[s3]>=1.14",
+{% endif %}
 ]
 
 [project.optional-dependencies]

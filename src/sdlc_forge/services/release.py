@@ -413,7 +413,71 @@ async def hotfix_start(
             "release_candidate",
             "release_approve",
             "release_publish",
+            f"hotfix_finish version={new} (merges the fix back into main)",
         ],
+    }
+
+
+async def hotfix_finish(
+    workspace: Workspace, runner: Runner, project: Project, version: str, *, into: str | None = None
+) -> dict[str, Any]:
+    """Merge hotfix/<version> back into the main branch after v<version> was released, then delete it.
+
+    On a merge conflict nothing changes: the merge is aborted and the conflicting files are reported."""
+    parse(version)
+    root = vcs.repo_root(workspace, project)
+    branch = f"hotfix/{version}"
+
+    async def git(*args: str) -> Any:
+        return await vcs._git(runner, root, *args)
+
+    if not (await git("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")).ok:
+        raise SDLCError(f"no branch {branch}; hotfix_start creates it")
+    if not (await git("rev-parse", "--verify", "--quiet", f"refs/tags/v{version}")).ok:
+        raise SDLCError(
+            f"v{version} is not tagged yet: release the hotfix first (release_create ... release_publish), "
+            "then finish it"
+        )
+    if (await git("status", "--porcelain", "--untracked-files=no")).stdout.strip():
+        raise SDLCError("the working tree has uncommitted changes; commit or stash them first")
+    if into is None:
+        for candidate in ("main", "master"):
+            if (await git("rev-parse", "--verify", "--quiet", f"refs/heads/{candidate}")).ok:
+                into = candidate
+                break
+        if into is None:
+            raise SDLCError("no main or master branch; pass into=<branch>")
+    elif not (await git("rev-parse", "--verify", "--quiet", f"refs/heads/{into}")).ok:
+        raise SDLCError(f"no branch {into}")
+    start = (await git("rev-parse", "--abbrev-ref", "HEAD")).stdout.strip()
+    res = await git("switch", into)
+    if not res.ok:
+        raise vcs._fail(res, f"switching to {into}")
+    merge = await git(
+        "merge", "--no-ff", "--no-edit", "-m", f"Merge {branch} (v{version}) into {into}", branch
+    )
+    if not merge.ok:
+        conflicts = (await git("diff", "--name-only", "--diff-filter=U")).stdout.split()
+        await git("merge", "--abort")
+        if start and start != into:
+            await git("switch", start)
+        return {
+            "ok": False,
+            "merged": False,
+            "conflicts": conflicts,
+            "note": f"{into} is unchanged. Merge {branch} into {into} by hand, resolve the conflicts "
+            "(usually VERSION and CHANGELOG.md), commit, then delete the branch.",
+            "detail": (merge.stderr or merge.stdout).strip()[-400:],
+        }
+    head = (await git("rev-parse", "--short", "HEAD")).stdout.strip()
+    deleted = (await git("branch", "-d", branch)).ok
+    return {
+        "ok": True,
+        "merged": True,
+        "into": into,
+        "commit": head,
+        "branch_deleted": deleted,
+        "tag": f"v{version}",
     }
 
 

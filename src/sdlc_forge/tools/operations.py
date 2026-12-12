@@ -713,6 +713,13 @@ def register(app: App) -> None:
         version."""
         return await rel.hotfix_start(app.workspace, app.runner, _p(project), base_version)
 
+    @ts.tool("release", title="Finish a hotfix")
+    async def hotfix_finish(project: str, version: str, into: str | None = None) -> dict[str, Any]:
+        """Merge branch hotfix/<version> back into main (or `into`) once v<version> is released, so the fix
+        is not lost, then delete the branch. On a merge conflict nothing changes: the merge is aborted and the
+        conflicting files are listed for the user to resolve."""
+        return await rel.hotfix_finish(app.workspace, app.runner, _p(project), version, into=into)
+
     @ts.tool("release", title="List releases", read_only=True, idempotent=True)
     def release_list(project: str) -> list[dict[str, Any]]:
         """Releases with status, approval, tag and artifacts."""

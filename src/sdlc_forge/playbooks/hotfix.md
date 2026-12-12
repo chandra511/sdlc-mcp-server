@@ -12,5 +12,7 @@ Use for a defect in production that cannot wait for the next release (usually S1
    `smoke_test`. A shortened `release_readiness_review` still needs the user's approval.
 5. **Ship it.** `release_publish` and `promote` to prod (both need the user's confirmation), then
    `env_health` and `smoke_test` on prod.
-6. **Merge back.** Merge the hotfix branch into main so the fix is not lost; `defect_update` to 'closed'.
+6. **Merge back.** `hotfix_finish` merges the tagged hotfix branch into main (or master) so the fix is not
+   lost, and deletes the branch; on a conflict it changes nothing and lists the files to merge by hand.
+   Then `defect_update` to 'closed'.
 7. **Learn.** `write_postmortem` if there was an incident.

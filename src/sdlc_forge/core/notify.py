@@ -61,6 +61,7 @@ EVENTS: dict[str, Callable[[str, Args], list[str]]] = {
     "release_notes": _release(),
     "release_publish": _release("prod"),
     "release_yank": _release(),
+    "hotfix_finish": _release(),
     "test_run": _TESTS,
     "backend_test": _TESTS,
     "frontend_test": _TESTS,

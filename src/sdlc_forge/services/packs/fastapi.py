@@ -126,6 +126,7 @@ class FastApiPack(PythonBackendPack):
     template_dir: ClassVar[str] = "backend-fastapi"
     migrations_rel: ClassVar[str] = "migrations/versions"
     container_migrate: ClassVar[list[str]] = ["alembic", "upgrade", "head"]
+    worker_command: ClassVar[list[str]] = ["arq", "app.worker.WorkerSettings"]
     ci_migrate: ClassVar[str] = "alembic -x url=$TEST_DATABASE_URL upgrade head"
     schema_version_sql: ClassVar[str] = "select version_num from alembic_version"
     openapi_export_script: ClassVar[str] = OPENAPI_EXPORT

@@ -373,7 +373,8 @@ Then:
    needs the user's confirmation). Scale, restart or disable a feature flag (`feature_flag_set`) only
    with the user's agreement.
 4. When users are no longer affected, find the root cause in the logs and code. Fix it on a hotfix branch
-   (`hotfix_start`), with a regression test, through the normal review and release flow.
+   (`hotfix_start`), with a regression test, through the normal review and release flow; `hotfix_finish`
+   merges it back into main.
 5. `incident_resolve` with the cause and the fix, then the `write_postmortem` prompt.
 {_CONFIRM_RULE}
 """

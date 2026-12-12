@@ -219,6 +219,8 @@ def _compose_base(project: Project, found: list[str]) -> dict[str, Any]:
         "CORS_ORIGINS": "${CORS_ORIGINS:-[]}",
         "LOG_LEVEL": "${LOG_LEVEL:-INFO}",
     }
+    features = packs.feature_flags(dict((project.stack or {}).get("backend") or {}))
+    backend_env.update(_addon_env(features))
     image = "${REGISTRY:-local}/" + slug + "-COMPONENT:${IMAGE_TAG:-dev}"
     services["migrate"] = {
         "image": image.replace("COMPONENT", "backend"),
@@ -259,12 +261,87 @@ def _compose_base(project: Project, found: list[str]) -> dict[str, Any]:
         }
     else:
         services["backend"]["ports"] = ["${PUBLIC_BIND:-127.0.0.1}:${PUBLIC_PORT:-8080}:8000"]
+    volumes: dict[str, Any] = {"db-data": {}}
+    if features["redis"]:
+        services["redis"] = {
+            "image": "redis:7-alpine",
+            # no persistence: queued jobs and cache entries are recreated after a restart
+            "command": ["redis-server", "--save", "", "--appendonly", "no"],
+            "healthcheck": {
+                "test": ["CMD", "redis-cli", "ping"],
+                "interval": "5s",
+                "timeout": "3s",
+                "retries": 20,
+            },
+            "restart": "unless-stopped",
+            "networks": ["internal"],
+            "security_opt": ["no-new-privileges:true"],
+        }
+        services["backend"]["depends_on"]["redis"] = {"condition": "service_healthy"}
+    if features["jobs"]:
+        services["worker"] = {
+            "image": image.replace("COMPONENT", "backend"),
+            "command": packs.backend_pack(project).worker_command,
+            "environment": backend_env,
+            "depends_on": {
+                "db": {"condition": "service_healthy"},
+                "redis": {"condition": "service_healthy"},
+                "migrate": {"condition": "service_completed_successfully"},
+            },
+            "healthcheck": {"disable": True},  # the image's check probes the HTTP API
+            "tmpfs": ["/tmp"],  # noqa: S108 - a tmpfs mount inside the container
+            "restart": "unless-stopped",
+            "networks": ["internal"],
+            **hardening,
+        }
+    if features["storage"] == "local":
+        volumes["uploads"] = {}
+        services["backend"]["volumes"] = ["uploads:/app/var/uploads"]
+        if "worker" in services:
+            services["worker"]["volumes"] = ["uploads:/app/var/uploads"]
     return {
         "name": "${COMPOSE_PROJECT_NAME:-" + slug + "}",
         "services": services,
-        "volumes": {"db-data": {}},
+        "volumes": volumes,
         "networks": {"internal": {}},
     }
+
+
+def _addon_env(features: dict[str, Any]) -> dict[str, str]:
+    """Container settings of the backend add-ons; values come from the environment's config and secrets
+    (config_set / secret_set) through the rendered env file."""
+    env: dict[str, str] = {}
+    if features["redis"]:
+        env["REDIS_URL"] = "redis://redis:6379/0"
+    if features["jobs"]:
+        env["JOBS_EAGER"] = "${JOBS_EAGER:-false}"
+    if features["cache"]:
+        env["CACHE_DEFAULT_TTL"] = "${CACHE_DEFAULT_TTL:-300}"
+    if features["email"]:
+        env.update(
+            {
+                "EMAIL_BACKEND": "${EMAIL_BACKEND:-console}",
+                "EMAIL_FROM": "${EMAIL_FROM:-no-reply@localhost}",
+                "SMTP_HOST": "${SMTP_HOST:-localhost}",
+                "SMTP_PORT": "${SMTP_PORT:-587}",
+                "SMTP_USER": "${SMTP_USER:-}",
+                "SMTP_PASSWORD": "${SMTP_PASSWORD:-}",
+                "SMTP_STARTTLS": "${SMTP_STARTTLS:-true}",
+            }
+        )
+    if features["storage"]:
+        env.update(
+            {
+                "STORAGE_BACKEND": "${STORAGE_BACKEND:-" + features["storage"] + "}",
+                "STORAGE_DIR": "/app/var/uploads",
+                "S3_BUCKET": "${S3_BUCKET:-}",
+                "S3_ENDPOINT_URL": "${S3_ENDPOINT_URL:-}",
+                "S3_REGION": "${S3_REGION:-}",
+                "AWS_ACCESS_KEY_ID": "${AWS_ACCESS_KEY_ID:-}",
+                "AWS_SECRET_ACCESS_KEY": "${AWS_SECRET_ACCESS_KEY:-}",
+            }
+        )
+    return env
 
 
 def _compose_override(env: str) -> dict[str, Any]:

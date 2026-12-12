@@ -69,8 +69,8 @@ the contract.
 
 | Toolset | Tools |
 |---|---|
-| `backend` | `backend_scaffold`, `backend_generate`, `backend_add_resource`, `backend_add_auth`, `backend_install`, `backend_test`, `backend_run`, `backend_stop`, `backend_processes`, `backend_logs`, `backend_openapi_check` |
-| `database` | `db_migration_create` (Alembic autogenerate and safety review), `db_migration_review`, `db_migration_status`, `db_migrate`, `db_downgrade`, `db_seed`, `db_query` (read-only), `db_backup`, `db_backup_list`, `db_restore` |
+| `backend` | `backend_scaffold`, `backend_generate`, `backend_add_resource`, `backend_add_auth`, `backend_add_background_jobs`, `backend_add_cache`, `backend_add_email`, `backend_add_file_storage`, `backend_install`, `backend_test`, `backend_run`, `backend_stop`, `backend_processes`, `backend_logs`, `backend_openapi_check` |
+| `database` | `db_migration_create` (Alembic autogenerate and safety review), `db_migration_review`, `db_migration_status`, `db_migrate`, `db_downgrade`, `db_seed`, `db_query` (read-only), `db_schema_diff` (drift between environments), `db_index_advisor`, `db_backup`, `db_backup_list`, `db_restore` |
 
 **Generated backend** (`<project>/backend/`):
 - **Stack:** FastAPI, SQLAlchemy 2.0 (sync sessions) and Alembic, with PostgreSQL or SQLite. Settings come
@@ -98,6 +98,22 @@ the contract.
   - Password hashes are never returned; clients send `password`, which the service hashes.
 - **Custom endpoints:** anything outside the CRUD pattern becomes a 501 stub in `app/api/v1/custom.py`. Later
   generations only append new stubs.
+- **Add-ons** (FastAPI, Django and Express; each brings its own tests and works without extra services in
+  development and tests):
+
+  | Tool | FastAPI | Django | Express | Without Redis / in dev |
+  |---|---|---|---|---|
+  | `backend_add_background_jobs` | ARQ | Celery | BullMQ | `enqueue` runs the task at once |
+  | `backend_add_cache` | `app/core/cache.py` (Redis) | Django cache framework | `src/core/cache.ts` (ioredis) | in-memory cache |
+  | `backend_add_email` | smtplib | Django mail | nodemailer | `console` backend logs instead of sending |
+  | `backend_add_file_storage` | local folder or S3 (boto3) | `STORAGES` (django-storages for S3) | local folder or S3 (AWS SDK) | local folder |
+
+  Tasks live in a tasks module that is yours (written once); the rest is regenerated. `compose_generate` then
+  adds a `redis` service, a `worker` service running the pack's worker command, an `uploads` volume for local
+  storage, and passes the add-on settings (`EMAIL_BACKEND`, `SMTP_*`, `STORAGE_BACKEND`, `S3_*`...) from the
+  environment's config and secrets into the containers. Not covered yet: Kubernetes, the cloud providers and
+  the blue-green/canary compose file get no Redis or worker; point `REDIS_URL` at a managed Redis and run the
+  worker command as its own deployment there.
 - **Tests:** pytest with factories and CRUD/auth/role tests for every designed endpoint, ownership tests
   (another user's records are hidden, privileged roles see them), many-to-many link tests, the Redis lockout
   (with fakeredis), plus a test that the migrations build exactly the models' schema. They run on in-memory SQLite, or on `TEST_DATABASE_URL`.
@@ -133,7 +149,7 @@ and passes its own 49 tests with 95% coverage. Its live OpenAPI matches the desi
 
 | Toolset | Tools |
 |---|---|
-| `frontend` | `frontend_scaffold`, `frontend_generate`, `frontend_add_page`, `frontend_install`, `frontend_build`, `frontend_lint`, `frontend_test`, `frontend_e2e`, `frontend_run`, `frontend_stop` |
+| `frontend` | `frontend_scaffold`, `frontend_generate`, `frontend_add_page`, `frontend_add_component`, `frontend_add_form`, `frontend_install`, `frontend_build`, `frontend_lint`, `frontend_test`, `frontend_e2e`, `frontend_run`, `frontend_stop` |
 
 **Generated frontend** (`<project>/frontend/`):
 - **Stack:** React 18, React Router 7, Vite 8, TypeScript 5.6 and TanStack Query, tested with Vitest 5. A
@@ -163,6 +179,11 @@ and passes its own 49 tests with 95% coverage. Its live OpenAPI matches the desi
 Regeneration follows the same safety rules as the backend:
 - Edited files are reported as conflicts.
 - `src/customRoutes.tsx` and pages added with `frontend_add_page` are never touched.
+- Components from `frontend_add_component` (`src/components/custom/`, with a test) and forms from
+  `frontend_add_form` (`src/components/forms/`) are written once and are yours. A form is react-hook-form
+  with a zod schema built from the entity's field rules (required, max length, enum values, number, email
+  and URL types), labelled inputs with accessible error messages, and tests for validation and submission;
+  the first form adds react-hook-form, @hookform/resolvers and zod to package.json.
 
 **Verified:** on the Bakery sample, the generated frontend builds with no type errors, has 0 lint problems,
 and passes its 25 unit tests and the Playwright e2e test in Chromium against the real API. It was also
@@ -279,7 +300,7 @@ the result.
 |---|---|
 | `environments` | `env_create`, `env_list`, `config_set`, `config_diff`, `feature_flag_set`, `secret_set`, `secret_generate`, `secrets_bootstrap`, `secret_list`, `secret_rotate`, `secret_delete`, `env_up`, `env_down`, `env_health`, `env_logs`, `db_backup_env`, `db_restore_env` |
 | `deploy` | `deploy`, `promote`, `rollback`, `deploy_history` |
-| `release` | `version_bump`, `release_create`, `release_candidate`, `release_approve`, `release_notes`, `release_publish`, `release_yank`, `hotfix_start`, `release_list` |
+| `release` | `version_bump`, `release_create`, `release_candidate`, `release_approve`, `release_notes`, `release_publish`, `release_yank`, `hotfix_start`, `hotfix_finish`, `release_list` |
 
 **Secrets:**
 - **Encryption:** secrets are encrypted at rest with Fernet. The key comes from `SDLC_MASTER_KEY`, or a key

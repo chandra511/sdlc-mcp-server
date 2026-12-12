@@ -94,6 +94,50 @@ def register(app: App) -> None:
                 force=force,
             )
 
+    @ts.tool("backend", title="Add background jobs")
+    def backend_add_background_jobs(
+        project: str, dry_run: bool = False, force: bool = False
+    ) -> dict[str, Any]:
+        """Add a background job queue: ARQ (FastAPI), Celery (Django) or BullMQ (Express) on Redis, an
+        enqueue helper, a tasks module that is yours to edit, the worker entry point and tests. Without
+        REDIS_URL (development, tests) jobs run at once in the API process; compose_generate then adds redis
+        and worker services."""
+        with app.db.session() as s:
+            p = get_project(s, project)
+            return svc.add_feature(s, app.workspace, p, "jobs", dry_run=dry_run, force=force)
+
+    @ts.tool("backend", title="Add a cache")
+    def backend_add_cache(project: str, dry_run: bool = False, force: bool = False) -> dict[str, Any]:
+        """Add a cache: Redis when REDIS_URL is set (shared by replicas), in memory per process otherwise.
+        FastAPI and Express get a small get/set/delete module with a cached() helper; Django uses its cache
+        framework (CACHES). Includes tests; compose_generate then adds a redis service."""
+        with app.db.session() as s:
+            p = get_project(s, project)
+            return svc.add_feature(s, app.workspace, p, "cache", dry_run=dry_run, force=force)
+
+    @ts.tool("backend", title="Add email sending")
+    def backend_add_email(project: str, dry_run: bool = False, force: bool = False) -> dict[str, Any]:
+        """Add email sending: send_email()/sendEmail() over SMTP (smtplib, Django mail or nodemailer) with
+        console (default, logs instead of sending) and memory (tests) backends, header-injection checks and
+        tests. Configure EMAIL_BACKEND=smtp and SMTP_* per environment (SMTP_PASSWORD as a secret)."""
+        with app.db.session() as s:
+            p = get_project(s, project)
+            return svc.add_feature(s, app.workspace, p, "email", dry_run=dry_run, force=force)
+
+    @ts.tool("backend", title="Add file storage")
+    def backend_add_file_storage(
+        project: str, backend: Literal["local", "s3"] = "local", dry_run: bool = False, force: bool = False
+    ) -> dict[str, Any]:
+        """Add file storage with save/read/delete/exists/url: a local folder (STORAGE_DIR; compose
+        environments get a volume for it) or S3 and S3-compatible stores such as MinIO (boto3,
+        django-storages or the AWS SDK; presigned download URLs). Keys are checked against path traversal.
+        The backend chosen here is the default; STORAGE_BACKEND switches it per environment."""
+        with app.db.session() as s:
+            p = get_project(s, project)
+            return svc.add_feature(
+                s, app.workspace, p, "storage", options={"backend": backend}, dry_run=dry_run, force=force
+            )
+
     @ts.tool("backend", title="Install backend dependencies")
     async def backend_install(project: str, ctx: Context, upgrade: bool = False) -> dict[str, Any]:
         """Create backend/.venv and install the backend with its dev dependencies (pip install -e .[dev]).

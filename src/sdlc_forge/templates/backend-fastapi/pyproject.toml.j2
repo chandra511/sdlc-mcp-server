@@ -22,7 +22,15 @@ dependencies = [
 {% endif %}
 {% if auth %}
     "pyjwt>=2.8",
+{% endif %}
+{% if auth or features.redis %}
     "redis>=5.0",
+{% endif %}
+{% if features.jobs %}
+    "arq>=0.26",
+{% endif %}
+{% if features.storage == "s3" %}
+    "boto3>=1.34",
 {% endif %}
 ]
 

@@ -130,6 +130,7 @@ class DjangoPack(PythonBackendPack):
     template_dir: ClassVar[str] = "backend-django"
     migrations_rel: ClassVar[str] = "app/migrations"
     container_migrate: ClassVar[list[str]] = ["python", "manage.py", "migrate", "--noinput"]
+    worker_command: ClassVar[list[str]] = ["celery", "-A", "app.celery", "worker", "--loglevel", "INFO"]
     ci_migrate: ClassVar[str] = "DATABASE_URL=$TEST_DATABASE_URL python manage.py migrate --noinput"
     schema_version_sql: ClassVar[str] = (
         "select name from django_migrations where app = 'app' order by id desc limit 1"

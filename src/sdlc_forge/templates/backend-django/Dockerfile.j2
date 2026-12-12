@@ -17,6 +17,10 @@ WORKDIR /app
 COPY --from=build /opt/venv /opt/venv
 COPY --chown=app:app app ./app
 COPY --chown=app:app manage.py ./
+{% if features.storage == "local" %}
+# The local file storage folder (the compose uploads volume is mounted here).
+RUN mkdir -p /app/var/uploads && chown app:app /app/var/uploads
+{% endif %}
 USER app
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \

@@ -161,6 +161,8 @@ class FrontendPack(ABC):
             "e2e_backend_port": PORTS["e2e_backend"],
             "e2e_frontend_port": PORTS["e2e_frontend"],
             "e2e_alerts": self.e2e_alerts,
+            # frontend_add_form: react-hook-form, @hookform/resolvers and zod in package.json
+            "forms": bool(((getattr(project, "stack", None) or {}).get("frontend") or {}).get("forms")),
         }
 
     def static_files(self, ctx: dict[str, Any]) -> list[GenFile]:

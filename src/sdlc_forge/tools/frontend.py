@@ -3,9 +3,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from sdlc_forge.services import frontend as svc
+from sdlc_forge.services import frontend_parts as parts
 from sdlc_forge.services.common import get_project
 
 if TYPE_CHECKING:
@@ -56,6 +57,34 @@ def register(app: App) -> None:
             title=title or name,
             auth_required=auth_required,
         )
+
+    @ts.tool("frontend", title="Add a component")
+    def frontend_add_component(
+        project: str, name: str, props: list[dict[str, Any]] | None = None, description: str = ""
+    ) -> dict[str, Any]:
+        """Add a presentational component you own, with a Vitest + Testing Library test:
+        src/components/custom/<Name>.tsx and <Name>.test.tsx (React and Next.js). props: [{"name":
+        "price", "type": "string|number|boolean|node|callback|string[]", "required": true}]; callbacks become
+        buttons the test clicks. Written once: later runs never overwrite them."""
+        with app.db.session() as s:
+            p = get_project(s, project)
+            return parts.add_component(
+                app.workspace, p, name=name, props=list(props or []), description=description
+            )
+
+    @ts.tool("frontend", title="Add a form")
+    def frontend_add_form(
+        project: str, entity: str, operation: Literal["create", "update"] = "create"
+    ) -> dict[str, Any]:
+        """Add a typed form for an entity's create or update API: react-hook-form with a zod schema built
+        from the field rules of the data model (required, max length, enum values, email/url/number types),
+        accessible labels and error messages, and tests for validation and submission. Writes
+        src/components/forms/<Entity>Form.tsx (or <Entity>EditForm.tsx) once, and adds react-hook-form,
+        @hookform/resolvers and zod to package.json (run frontend_install). The caller passes onSubmit,
+        e.g. the generated API client's create function."""
+        with app.db.session() as s:
+            p = get_project(s, project)
+            return parts.add_form(s, app.workspace, p, entity=entity, operation=operation)
 
     @ts.tool("frontend", title="Install frontend dependencies")
     async def frontend_install(project: str) -> dict[str, Any]:

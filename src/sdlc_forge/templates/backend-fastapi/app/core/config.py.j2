@@ -30,6 +30,32 @@ class Settings(BaseSettings):
     # Login lockout counts live in memory (per process) unless REDIS_URL is set, e.g. redis://redis:6379/0
     redis_url: str | None = None
     allow_registration: bool = True
+{% elif features.redis %}
+    # Redis for the job queue and the cache, e.g. redis://redis:6379/0 (in-process fallbacks when unset)
+    redis_url: str | None = None
+{% endif %}
+{% if features.jobs %}
+    # Run enqueued jobs at once in the calling process instead of through Redis (default: when no REDIS_URL)
+    jobs_eager: bool | None = None
+{% endif %}
+{% if features.cache %}
+    cache_default_ttl: int = 300
+{% endif %}
+{% if features.email %}
+    email_backend: str = Field("console", description="smtp | console | memory")
+    email_from: str = "no-reply@localhost"
+    smtp_host: str = "localhost"
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_starttls: bool = True
+{% endif %}
+{% if features.storage %}
+    storage_backend: str = Field("{{ features.storage }}", description="local | s3")
+    storage_dir: str = "./var/uploads"
+    s3_bucket: str = ""
+    s3_endpoint_url: str | None = None
+    s3_region: str | None = None
 {% endif %}
 
     @property

@@ -132,6 +132,7 @@ class ExpressPack(NodeBackendPack):
     metrics_rel: ClassVar[str] = "src/core/metrics.ts"
     migration_glob: ClassVar[str] = "*.mjs"
     container_migrate: ClassVar[list[str]] = ["node", "dist/db/cli.js", "up"]
+    worker_command: ClassVar[list[str]] = ["node", "dist/worker.js"]
     ci_migrate: ClassVar[str] = f"DATABASE_URL=$TEST_DATABASE_URL npx tsx {CLI} up"
     schema_version_sql: ClassVar[str] = (
         "select replace(name, '.mjs', '') from knex_migrations order by id desc limit 1"

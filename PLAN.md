@@ -1,6 +1,6 @@
 # SDLC Forge — an MCP server for the whole software delivery lifecycle
 
-**Status:** Draft plan v0.1 · 2026-11-29
+**Status:** Plan v0.1 (2026-11-29), implemented through Phase 9; updated 2026-12-12. This is the original design: where the shipped server differs, the README and `toolsets_list` are the reference.
 **Goal:** One MCP server that any MCP client (an AI agent or assistant) can use to take an application from idea to a release that clients or users can run, using the processes a typical software company follows: requirements, design, backend, frontend, database (SQLAlchemy + Alembic), testing, security, CI/CD, environments, deployment, release, handover, and operations.
 
 "Fully working" here means: starting from an empty folder, an agent can use **only this server's tools** to produce a running, tested, containerized, versioned app with docs, deploy it to a local **staging** and **production-like** environment, and package it for the client. Cloud deployment (AWS/Azure/GCP/Kubernetes) uses the same interface through pluggable providers and needs the user's own credentials.
@@ -150,6 +150,8 @@ Every entity has `id (ULID)`, `project_id`, `created_at`, `updated_at`, and `cre
 
 ## 6. Tool catalog (the core of the server)
 
+Shipped names differ in places (e.g. `threat_model` became `threat_model_generate`, `complexity_report` became `quality_complexity`, `lint`/`format`/`typecheck` are `quality_lint`/`quality_format`/`quality_typecheck`, `audit_log` became `audit_query`, `tracker_sync` became the `tracker_*` tools); notes in *italics* record what was built.
+
 Naming: `<domain>_<verb>`. Every tool has typed Pydantic input/output, supports `project` (slug) where relevant, and mutating tools accept `dry_run`. Tools marked ⚠ need confirmation. Tools marked ⚙ run host processes.
 
 ### 6.1 Project & lifecycle (`project`)
@@ -194,7 +196,7 @@ Naming: `<domain>_<verb>`. Every tool has typed Pydantic input/output, supports 
 - `backend_add_resource(entity, operations=[list,get,create,update,delete], auth_required)` generates model, schema, repository, service, router, and tests for one entity, in a layered architecture, from the DataEntity definition.
 - `backend_add_endpoint(method, path, request_schema, response_schema, service_fn)` adds a custom endpoint stub plus a test stub, inside region markers.
 - `backend_add_auth(strategy)` adds users/roles models, password hashing (argon2), JWT access/refresh, RBAC dependency, and auth tests.
-- `backend_add_background_jobs(engine=celery|arq)`, `backend_add_cache(redis)`, `backend_add_email(provider)`, `backend_add_file_storage(local|s3)`
+- `backend_add_background_jobs(engine=celery|arq)`, `backend_add_cache(redis)`, `backend_add_email(provider)`, `backend_add_file_storage(local|s3)` *(Built 2026-12-12 for FastAPI (ARQ), Django (Celery) and Express (BullMQ): Redis-backed with in-process fallbacks, SMTP email, local or S3 storage, each with generated tests; compose gets redis and worker services.)*
 - `backend_run(project, env=dev)` ⚙ starts uvicorn in the background and returns a process handle; `backend_stop(handle)`.
 - `backend_openapi_export()` ⚙ dumps the live OpenAPI spec for the frontend client generator.
 
@@ -202,7 +204,7 @@ Naming: `<domain>_<verb>`. Every tool has typed Pydantic input/output, supports 
 - `frontend_scaffold(project, options{ui: tailwind|mui, state: tanstack-query+zustand, router: react-router, i18n, auth})` generates the app shell, layout, routing, auth context, API client wrapper, error boundary, env handling (`VITE_*`), ESLint + Prettier, Vitest + Testing Library, Playwright config.
 - `frontend_generate_api_client()` ⚙ generates a typed client from `openapi.yaml` (`openapi-typescript` / `orval`), so the frontend and backend stay in sync.
 - `frontend_add_page(name, route, kind=list|detail|form|dashboard, entity?)` generates a CRUD page wired to the generated client, with loading, empty, and error states and a test.
-- `frontend_add_component(name, props)`, `frontend_add_form(entity)` (react-hook-form + zod from the schema)
+- `frontend_add_component(name, props)`, `frontend_add_form(entity)` (react-hook-form + zod from the schema) *(Built 2026-12-12 for React + Vite and Next.js; `frontend_add_form` also takes `operation=create|update`.)*
 - `frontend_run(project)` ⚙, `frontend_build(project)` ⚙
 - `frontend_a11y_check(url)` ⚙ runs axe through Playwright and stores findings.
 
@@ -215,8 +217,8 @@ Naming: `<domain>_<verb>`. Every tool has typed Pydantic input/output, supports 
 - `db_seed(env, dataset=demo|fixtures)` ⚙ generates and loads seed data (Faker-based factories).
 - `db_backup(env)` ⚙ / `db_restore(env, backup_id)` ⚠ ⚙ use pg_dump/pg_restore inside the DB container.
 - `db_query(env, sql, read_only=true)` ⚙ runs read-only queries in a transaction that is rolled back. Writes need ⚠, and prod is blocked by default.
-- `db_schema_diff(env_a, env_b)` ⚙ detects drift between environments.
-- `db_index_advisor(env)` ⚙ runs EXPLAIN on recorded slow queries and suggests indexes.
+- `db_schema_diff(env_a, env_b)` ⚙ detects drift between environments. *(Built: tables, columns, types, nullability and indexes, read from the catalogue of PostgreSQL or SQLite.)*
+- `db_index_advisor(env)` ⚙ runs EXPLAIN on recorded slow queries and suggests indexes. *(Built: unindexed foreign keys, sequential-scan-heavy tables from pg_stat, and EXPLAIN of the queries passed in; it never changes the database.)*
 
 ### 6.8 Code quality & standards (`quality`)
 - `standards_get(language)` serves the coding standards resource (naming, layering, error handling, logging).
@@ -297,7 +299,7 @@ Naming: `<domain>_<verb>`. Every tool has typed Pydantic input/output, supports 
 - `release_approve(version, approver, notes)` records the sign-off (CAB-style).
 - `release_publish(version)` ⚠ ⚙ creates the git tag, release notes, artifacts (images, SBOM, checksums), the GitHub Release if configured, and deploys to prod.
 - `release_notes(version, audience=client|internal)` writes user-facing notes in plain language, or technical notes.
-- `hotfix_start(base_version)` / `hotfix_finish()` cover the hotfix branch flow.
+- `hotfix_start(base_version)` / `hotfix_finish()` cover the hotfix branch flow. *(Built: `hotfix_finish(version)` merges the tagged hotfix branch into main and deletes it, or reports conflicts without changing anything.)*
 - `release_yank(version, reason)` ⚠
 
 ### 6.17 Operations & maintenance (`ops`)

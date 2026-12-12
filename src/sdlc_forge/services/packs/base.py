@@ -25,9 +25,28 @@ from typing import Any, ClassVar
 
 from sdlc_forge.core.codegen import GenFile
 from sdlc_forge.core.runner import Runner
+from sdlc_forge.core.templates import render
 from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import ApiEndpoint, DataEntity, Project
 from sdlc_forge.services import codegen_python as cg
+
+#: backend add-ons, in the order their files are generated (backend_add_background_jobs, backend_add_cache,
+#: backend_add_email, backend_add_file_storage); stored in project.stack["backend"]["features"]
+ADDONS = ("jobs", "cache", "email", "storage")
+STORAGE_BACKENDS = ("local", "s3")
+
+
+def feature_flags(state: dict[str, Any]) -> dict[str, Any]:
+    """The template view of the enabled add-ons: every key is always present (StrictUndefined templates).
+    jobs/cache/email are booleans, storage is "local", "s3" or None, redis is true when jobs or cache need
+    a Redis server."""
+    raw = dict(state.get("features") or {})
+    storage = raw.get("storage") or None
+    flags: dict[str, Any] = {k: bool(raw.get(k)) for k in ("jobs", "cache", "email")}
+    flags["storage"] = (storage or {}).get("backend", "local") if isinstance(storage, dict) else storage
+    flags["redis"] = flags["jobs"] or flags["cache"]
+    flags["any"] = any(flags[k] for k in ADDONS)
+    return flags
 
 
 @dataclass(frozen=True)
@@ -111,6 +130,8 @@ class BackendPack(ABC):
     migrations_rel: ClassVar[str]
     #: the command the container image runs to migrate (compose `migrate` service, Kubernetes Job, Helm hook)
     container_migrate: ClassVar[list[str]]
+    #: the command the image runs as the background-job worker (backend_add_background_jobs)
+    worker_command: ClassVar[list[str]]
     #: the CI shell step that applies migrations to $TEST_DATABASE_URL (run in backend/ with the venv active)
     ci_migrate: ClassVar[str]
     #: SQL (psql -tAc) printing the schema version of a restored database (disaster-recovery drill)
@@ -218,6 +239,26 @@ class BackendPack(ABC):
     @abstractmethod
     def context(self, project: Project, entities: list[DataEntity], *, default_db_url: str) -> dict[str, Any]:
         """Template context for the static files (project name, auth on/off, user id type...)."""
+
+    def addon_files(self, ctx: dict[str, Any]) -> list[GenFile]:
+        """Files of the enabled add-ons (ctx["features"]): every template under
+        ``<template_dir>/addons/<feature>/`` rendered to the same path under backend/ without ``.j2``.
+        A ``.once`` before the suffix (``tasks.once.py.j2``) makes the file the developer's after the first
+        write; everything else is regenerated."""
+        from sdlc_forge.services.packs.frontend_base import template_files
+
+        features = ctx.get("features") or {}
+        files: list[GenFile] = []
+        for feature in ADDONS:
+            if not features.get(feature):
+                continue
+            for rel, _ in template_files(f"{self.template_dir}/addons/{feature}"):
+                out = rel.removesuffix(".j2")
+                mode = "once" if ".once." in out else "owned"
+                out = out.replace(".once.", ".")
+                text = render(f"{self.template_dir}/addons/{feature}/{rel}", **ctx)
+                files.append(GenFile(f"backend/{out}", text, mode))  # type: ignore[arg-type]
+        return files
 
     @abstractmethod
     def static_files(self, ctx: dict[str, Any]) -> list[GenFile]:

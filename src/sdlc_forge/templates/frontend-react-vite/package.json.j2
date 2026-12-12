@@ -14,10 +14,18 @@
     "e2e": "playwright test"
   },
   "dependencies": {
+{% if forms %}
+    "@hookform/resolvers": "^7.0.14",
+{% endif %}
     "@tanstack/react-query": "^5.62.7",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^7.18.7"
+{% if forms %}
+    "react-hook-form": "^7.93.0",
+{% endif %}
+    "react-router-dom": "^7.18.7"{% if forms %},
+    "zod": "^4.6.7"{% endif %}
+
   },
   "devDependencies": {
     "@eslint/js": "^9.16.0",

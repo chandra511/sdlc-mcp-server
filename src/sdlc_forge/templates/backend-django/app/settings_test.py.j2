@@ -12,3 +12,12 @@ from app.settings import *  # noqa: E402
 from app.settings import parse_database_url  # noqa: E402
 
 DATABASES = {"default": parse_database_url(os.environ.get("TEST_DATABASE_URL", "sqlite:///:memory:"))}
+{% if features.jobs %}
+CELERY_TASK_ALWAYS_EAGER = True
+{% endif %}
+{% if features.cache %}
+CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+{% endif %}
+{% if features.email %}
+EMAIL_BACKEND = "django.core.mail.backends.locmem.EmailBackend"
+{% endif %}

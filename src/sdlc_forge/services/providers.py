@@ -82,6 +82,13 @@ class Provider:
     async def restore(self, src: Path) -> dict[str, Any]:
         raise NotImplementedError
 
+    async def sql(self, query: str) -> list[list[str]]:
+        """Rows of one statement run read-only in the environment's database (schema tools)."""
+        raise SDLCError(
+            f"reading the database is not available for the {self.name} provider ({self.env.name}); "
+            "set config.database_url for the environment to read it directly"
+        )
+
     # -- rollout strategies (optional) ------------------------------------------------------------------
     #: the deploy strategies this provider carries out; others fall back to the first one
     strategies: tuple[str, ...] = ("recreate",)
@@ -110,6 +117,14 @@ class Provider:
             n += 1
             dest = folder / f"{self.env.name}-{stamp}-{n}.dump"
         return f"{stamp}-{n}", dest
+
+
+def psql_rows(output: str) -> list[list[str]]:
+    """Rows of ``psql -XqtA -F <tab>`` output."""
+    return [line.split("\t") for line in output.splitlines() if line.strip()]
+
+
+READ_ONLY = "PGOPTIONS=-c default_transaction_read_only=on"
 
 
 def require_feature(provider: Provider, feature: str, what: str) -> None:
@@ -231,6 +246,34 @@ class ComposeProvider(Provider):
             "bytes": dest.stat().st_size,
             **({"started_db": True} if started_db else {}),
         }
+
+    async def sql(self, query: str) -> list[list[str]]:
+        await self._render(None)
+        user = containers.db_name(self.project)
+        res = await self.compose(
+            "exec",
+            "-T",
+            "-e",
+            READ_ONLY,
+            "db",
+            "psql",
+            "-U",
+            user,
+            "-d",
+            user,
+            "-XqtA",
+            "-F",
+            "\t",
+            "-c",
+            query,
+            timeout=120,
+        )
+        if not res.ok:
+            raise SDLCError(
+                f"reading the {self.env.name} database failed (is it running? env_up): "
+                f"{(res.stderr or res.stdout).strip()[-300:]}"
+            )
+        return psql_rows(res.stdout)
 
     async def restore(self, src: Path) -> dict[str, Any]:
         user = containers.db_name(self.project)

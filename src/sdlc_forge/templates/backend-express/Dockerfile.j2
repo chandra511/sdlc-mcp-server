@@ -20,6 +20,10 @@ RUN if [ -f package-lock.json ]; then npm ci --omit=dev --ignore-scripts --no-au
 COPY --from=build /src/dist ./dist
 COPY src/db/schema.json ./dist/db/schema.json
 COPY migrations ./migrations
+{% if features.storage == "local" %}
+# The local file storage folder (the compose uploads volume is mounted here).
+RUN mkdir -p /app/var/uploads && chown node:node /app/var/uploads
+{% endif %}
 USER node
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=3s --start-period=10s --retries=3 \

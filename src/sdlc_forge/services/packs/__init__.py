@@ -11,7 +11,17 @@ from typing import Any
 
 from sdlc_forge.core.errors import SDLCError
 from sdlc_forge.db.models import Project
-from sdlc_forge.services.packs.base import BackendPack, CiProfile, Command, Design, GovernanceMarker, ToolRun
+from sdlc_forge.services.packs.base import (
+    ADDONS,
+    STORAGE_BACKENDS,
+    BackendPack,
+    CiProfile,
+    Command,
+    Design,
+    GovernanceMarker,
+    ToolRun,
+    feature_flags,
+)
 from sdlc_forge.services.packs.django import DjangoPack
 from sdlc_forge.services.packs.express import ExpressPack
 from sdlc_forge.services.packs.fastapi import FastApiPack
@@ -20,10 +30,12 @@ from sdlc_forge.services.packs.nextjs import NextJsPack
 from sdlc_forge.services.packs.react_vite import ReactVitePack
 
 __all__ = [
+    "ADDONS",
     "BACKEND_PACKS",
     "DEFAULT_BACKEND",
     "DEFAULT_FRONTEND",
     "FRONTEND_PACKS",
+    "STORAGE_BACKENDS",
     "BackendPack",
     "CiProfile",
     "Command",
@@ -33,6 +45,7 @@ __all__ = [
     "GovernanceMarker",
     "ToolRun",
     "backend_pack",
+    "feature_flags",
     "frontend_pack",
     "frontend_pack_for_framework",
     "pack_for_framework",

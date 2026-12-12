@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from sdlc_forge.core.errors import SDLCError
 from sdlc_forge.services import backend as be
-from sdlc_forge.services import dbtools
+from sdlc_forge.services import dbschema, dbtools
 from sdlc_forge.services.common import get_project
 
 if TYPE_CHECKING:
@@ -132,6 +132,31 @@ def register(app: App) -> None:
                 if gate is not None:
                     return gate
             return await dbtools.query(s, app.workspace, app.runner, p, env_name=env, sql=sql, limit=limit)
+
+    @ts.tool("database", title="Compare two environments' schemas", read_only=True, idempotent=True)
+    async def db_schema_diff(project: str, env_a: str = "dev", env_b: str = "staging") -> dict[str, Any]:
+        """Detect schema drift between two environments' live databases: tables, columns (type and
+        nullability) and indexes that differ. Reads only the catalogue (no data), read-only. dev and
+        environments with config.database_url are read directly; deployed compose, ssh-vm, k8s and knative
+        environments through psql in their database container or pod (it must be running)."""
+        with app.db.session() as s:
+            p = get_project(s, project)
+            return await dbschema.schema_diff(s, app.vault, app.workspace, app.runner, p, env_a, env_b)
+
+    @ts.tool("database", title="Suggest indexes", read_only=True, idempotent=True)
+    async def db_index_advisor(
+        project: str, env: str = "dev", queries: list[str] | None = None
+    ) -> dict[str, Any]:
+        """Suggest indexes for an environment's database: foreign-key columns without an index, large tables
+        read mostly by sequential scans (PostgreSQL statistics), and the plans of the SELECT queries you pass
+        (for example slow ones from the logs; EXPLAIN only, never ANALYZE, so they are not executed). Changes
+        nothing: each suggestion has the SQL and the design index to add through data_model_define and a
+        reviewed migration."""
+        with app.db.session() as s:
+            p = get_project(s, project)
+            return await dbschema.index_advisor(
+                s, app.vault, app.workspace, app.runner, p, env, list(queries or [])
+            )
 
     @ts.tool("database", title="Back up a database")
     def db_backup(project: str, env: str = "dev") -> dict[str, Any]:

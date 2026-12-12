@@ -20,7 +20,7 @@ import yaml
 from sdlc_forge.core.errors import SDLCError
 from sdlc_forge.services import containers, packs
 from sdlc_forge.services import environments as envs
-from sdlc_forge.services.providers import Provider
+from sdlc_forge.services.providers import READ_ONLY, Provider, psql_rows
 
 _CONTEXT = re.compile(r"^[A-Za-z0-9._@:/-]{1,200}$")
 _NAMESPACE = re.compile(r"^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$")
@@ -672,6 +672,31 @@ class K8sProvider(Provider):
 
     async def _exec_db(self, pod: str, *cmd: str, timeout: float = 900) -> Any:
         return await self.kubectl("exec", *self._ns(), pod, "-c", "postgres", "--", *cmd, timeout=timeout)
+
+    async def sql(self, query: str) -> list[list[str]]:
+        pod = await self._db_pod(False)
+        user = containers.db_name(self.project)
+        res = await self._exec_db(
+            pod,
+            "env",
+            READ_ONLY,
+            "psql",
+            "-U",
+            user,
+            "-d",
+            user,
+            "-XqtA",
+            "-F",
+            "\t",
+            "-c",
+            query,
+            timeout=120,
+        )
+        if not res.ok:
+            raise SDLCError(
+                f"reading the {self.env.name} database failed: {(res.stderr or res.stdout).strip()[-300:]}"
+            )
+        return psql_rows(res.stdout)
 
     async def backup(self, *, start_db: bool = False) -> dict[str, Any]:
         try:

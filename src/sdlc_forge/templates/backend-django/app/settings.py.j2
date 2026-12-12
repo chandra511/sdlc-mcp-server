@@ -143,3 +143,83 @@ LOGIN_MAX_ATTEMPTS = env_int("LOGIN_MAX_ATTEMPTS", 5)
 LOGIN_LOCKOUT_MINUTES = env_int("LOGIN_LOCKOUT_MINUTES", 15)
 ALLOW_REGISTRATION = env_bool("ALLOW_REGISTRATION", True)
 {% endif %}
+{% if features.redis %}
+
+# Redis for the job queue and the cache, e.g. redis://redis:6379/0 (in-process fallbacks when unset)
+REDIS_URL = env("REDIS_URL", "")
+{% endif %}
+{% if features.jobs %}
+
+# Celery (app/celery.py). Without REDIS_URL, or with JOBS_EAGER=true, tasks run at once in the caller.
+CELERY_BROKER_URL = REDIS_URL or "memory://"
+CELERY_RESULT_BACKEND = None
+CELERY_TASK_ALWAYS_EAGER = env_bool("JOBS_EAGER", not REDIS_URL)
+CELERY_TASK_EAGER_PROPAGATES = True
+CELERY_TASK_ACKS_LATE = True
+CELERY_WORKER_HIJACK_ROOT_LOGGER = False
+{% endif %}
+{% if features.cache %}
+
+CACHES = {
+    "default": (
+        {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": REDIS_URL,
+            "KEY_PREFIX": "cache",
+            "TIMEOUT": env_int("CACHE_DEFAULT_TTL", 300),
+        }
+        if REDIS_URL
+        else {
+            "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
+            "TIMEOUT": env_int("CACHE_DEFAULT_TTL", 300),
+        }
+    )
+}
+{% endif %}
+{% if features.email %}
+
+# Email (app/core/email.py): console logs messages instead of sending them, memory keeps them (tests).
+EMAIL_BACKENDS = {
+    "smtp": "django.core.mail.backends.smtp.EmailBackend",
+    "console": "django.core.mail.backends.console.EmailBackend",
+    "memory": "django.core.mail.backends.locmem.EmailBackend",
+}
+if env("EMAIL_BACKEND", "console") not in EMAIL_BACKENDS:
+    raise ImproperlyConfigured("EMAIL_BACKEND must be smtp, console or memory")
+EMAIL_BACKEND = EMAIL_BACKENDS[env("EMAIL_BACKEND", "console")]
+DEFAULT_FROM_EMAIL = env("EMAIL_FROM", "no-reply@localhost")
+EMAIL_HOST = env("SMTP_HOST", "localhost")
+EMAIL_PORT = env_int("SMTP_PORT", 587)
+EMAIL_HOST_USER = env("SMTP_USER", "")
+EMAIL_HOST_PASSWORD = env("SMTP_PASSWORD", "")
+EMAIL_USE_TLS = env_bool("SMTP_STARTTLS", True)
+EMAIL_TIMEOUT = 30
+{% endif %}
+{% if features.storage %}
+
+# File storage (app/core/storage.py): a local folder, or S3 / S3-compatible stores through django-storages
+# ({% if features.storage == "s3" %}installed{% else %}add "django-storages[s3]" to switch to s3{% endif %}).
+STORAGE_BACKEND = env("STORAGE_BACKEND", "{{ features.storage }}")
+if STORAGE_BACKEND == "s3":
+    DEFAULT_STORAGE: dict[str, Any] = {
+        "BACKEND": "storages.backends.s3.S3Storage",
+        "OPTIONS": {
+            "bucket_name": env("S3_BUCKET", ""),
+            "endpoint_url": env("S3_ENDPOINT_URL", "") or None,
+            "region_name": env("S3_REGION", "") or None,
+            "file_overwrite": True,
+            "querystring_auth": True,
+        },
+    }
+elif STORAGE_BACKEND == "local":
+    DEFAULT_STORAGE = {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+        "OPTIONS": {"location": env("STORAGE_DIR", "./var/uploads")},
+    }
+else:
+    raise ImproperlyConfigured("STORAGE_BACKEND must be local or s3")
+STORAGES = {
+    "default": DEFAULT_STORAGE,
+    "staticfiles": {"BACKEND": "django.contrib.staticfiles.storage.StaticFilesStorage"},
+}
+{% endif %}

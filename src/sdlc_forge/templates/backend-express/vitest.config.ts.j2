@@ -22,7 +22,7 @@ export default defineConfig({
       provider: "v8",
       include: ["src/**/*.ts"],
       // command-line entry points (exercised by db_migrate, db_seed and the dev server, not by unit tests)
-      exclude: ["src/server.ts", "src/seed.ts", "src/db/cli.ts"],
+      exclude: ["src/server.ts", "src/seed.ts", "src/db/cli.ts"{% if features.jobs %}, "src/worker.ts"{% endif %}],
       reporter: ["text", "json-summary", "cobertura"],
     },
   },

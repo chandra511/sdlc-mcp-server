@@ -22,4 +22,12 @@ export default tseslint.config(
       "security/detect-no-csrf-before-method-override": "error",
     },
   },
+{% if features.storage %}
+  {
+    // every file path in the storage module goes through LocalStorage.path(), which keeps it inside the
+    // storage folder (backend_add_file_storage; tests/storage.test.ts covers the traversal cases)
+    files: ["src/core/storage.ts"],
+    rules: { "security/detect-non-literal-fs-filename": "off" },
+  },
+{% endif %}
 );
