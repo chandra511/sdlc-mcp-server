@@ -6,10 +6,12 @@ import atexit
 import contextlib
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,6 +49,16 @@ class ManagedProcess:
         }
 
 
+def port_in_use(url: str) -> bool:
+    """True when something already accepts connections on the URL's host and port."""
+    parts = urllib.parse.urlsplit(url)
+    if not parts.hostname or not parts.port:
+        return False
+    with contextlib.suppress(OSError), socket.create_connection((parts.hostname, parts.port), timeout=0.5):
+        return True
+    return False
+
+
 class ProcessManager:
     def __init__(self, runner: Runner, logs_dir: Path) -> None:
         self.runner = runner
@@ -66,6 +78,11 @@ class ProcessManager:
         for p in self.procs.values():
             if p.name == name and p.popen.poll() is None:
                 raise SDLCError(f"{name!r} is already running (process {p.id}); stop it first")
+        if url and port_in_use(url):
+            # otherwise the health check would reach that other server and report it as ours
+            raise SDLCError(
+                f"{url} is already in use by a program this server did not start; stop it or use another port"
+            )
         resolved, needs_confirm = self.runner.check(argv)
         if needs_confirm:
             raise SDLCError("this command needs confirmation and cannot run in the background")

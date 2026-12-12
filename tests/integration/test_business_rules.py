@@ -125,7 +125,7 @@ async def test_rules_are_stored_validated_and_compiled(app: App) -> None:
 
         # each workflow action is an endpoint with the action's roles
         eps = {(e["method"], e["path"]): e for e in await call(c, "api_list", project=slug)}
-        start = eps[("POST", "/api/v1/orders/{order_id}/transitions/start_baking")]
+        start = eps[("POST", "/api/v1/orders/{order_id}/transitions/start-baking")]
         assert start["roles"] == ["staff", "admin"] and start["response"] == "Order.read"
         assert start["operation_id"] == "start_baking_order"
         cancel = eps[("POST", "/api/v1/orders/{order_id}/transitions/cancel")]
@@ -273,7 +273,7 @@ async def test_packs_write_the_rule_engine_routes_and_tests(app: App, preset: st
         )
         routes = router.read_text()
         for action in ("start_baking", "mark_ready", "cancel"):
-            assert f"/transitions/{action}" in routes
+            assert f"/transitions/{action.replace('_', '-')}" in routes
         tests = "\n".join(
             p.read_text() for p in (backend / "tests").rglob("*") if p.is_file() and "orders" in p.name
         )

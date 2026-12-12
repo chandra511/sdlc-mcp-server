@@ -192,7 +192,7 @@ def crud_specs(
             {
                 **common,
                 "method": "POST",
-                "path": f"{item}/transitions/{t['name']}",
+                "path": f"{item}/transitions/{t['name'].replace('_', '-')}",
                 "summary": f"{t.get('label') or t['name'].replace('_', ' ').capitalize()} ({human})",
                 "description": (
                     f"Workflow action: moves {article} {human} from {' or '.join(t['from'])} to {t['to']}."
@@ -433,7 +433,12 @@ def lint(s: Session, project: Project) -> dict[str, Any]:
             issues.append(
                 _issue("error", "body-not-allowed", route, f"{ep.method} must not have a request body")
             )
-        if ep.method in ("POST", "PUT", "PATCH") and ep.request_body is None:
+        # workflow actions (POST .../transitions/<action>) carry no body by design
+        if (
+            ep.method in ("POST", "PUT", "PATCH")
+            and ep.request_body is None
+            and "/transitions/" not in ep.path
+        ):
             issues.append(
                 _issue("warning", "missing-body", route, f"{ep.method} usually needs a request body")
             )

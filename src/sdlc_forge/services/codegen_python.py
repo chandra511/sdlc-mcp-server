@@ -20,7 +20,7 @@ AUTH_OPS = {"auth_register", "auth_login", "auth_refresh", "auth_me"}
 HEALTH_PATHS = {"/healthz", "/readyz", "/metrics"}
 _PARAM_RE = re.compile(r"\{([a-z][a-z0-9_]*)\}")
 _REF_RE = re.compile(r"^([A-Z][A-Za-z0-9]*)\.(read|list|create|update)$")
-_TRANSITION_RE = re.compile(r"/transitions/([a-z][a-z0-9_]*)$")
+_TRANSITION_RE = re.compile(r"/transitions/([a-z][a-z0-9_-]*)$")
 
 
 def ident(name: str) -> str:
@@ -194,10 +194,10 @@ def classify(endpoints: list[ApiEndpoint], entities: list[DataEntity], auth_enab
             and ep.request_body is None
             and (step := _TRANSITION_RE.search(ep.path))
             and resp[0] in by_name
-            and step.group(1) in _transition_names(by_name[resp[0]])
-            and step.group(1) not in routes(resp[0]).transitions
+            and step.group(1).replace("-", "_") in _transition_names(by_name[resp[0]])
+            and step.group(1).replace("-", "_") not in routes(resp[0]).transitions
         ):
-            routes(resp[0]).transitions[step.group(1)] = ep
+            routes(resp[0]).transitions[step.group(1).replace("-", "_")] = ep
             continue
         if slot and slot[1] in by_name and getattr(routes(slot[1]), slot[0]) is None:
             setattr(routes(slot[1]), slot[0], ep)

@@ -159,3 +159,25 @@ async def test_timeout_kills_process_tree(runner: Runner, workspace: Workspace) 
             break
         time.sleep(0.25)
     assert not _pid_alive(pid), "grandchild process survived the timeout"
+
+
+def test_dev_server_refuses_a_port_another_program_holds(
+    runner: Runner, workspace: Workspace, settings
+) -> None:
+    """A foreign server on the port would answer the health check and be reported as ours."""
+    import socket
+
+    from sdlc_forge.core.errors import SDLCError
+    from sdlc_forge.core.processes import ProcessManager, port_in_use
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        url = f"http://127.0.0.1:{sock.getsockname()[1]}"
+        assert port_in_use(url)
+        procs = ProcessManager(runner, settings.logs_dir)
+        with pytest.raises(SDLCError, match="already in use"):
+            procs.start("x:backend", [sys.executable, "-c", "pass"], cwd=workspace.root, url=url)
+        assert not procs.procs
+    assert not port_in_use(url)
+    assert not port_in_use("http://127.0.0.1")
