@@ -22,7 +22,7 @@ PLANNED_PROMPTS = {
     "kickoff_interview", "write_prd", "refine_backlog", "write_user_stories", "design_architecture",
     "write_adr", "design_data_model", "design_api", "implement_story", "code_review", "write_tests",
     "triage_defect", "security_review", "plan_release", "release_readiness_review", "incident_response",
-    "write_postmortem", "client_handover",
+    "write_postmortem", "client_handover", "deliver_project",
 }  # fmt: skip
 
 

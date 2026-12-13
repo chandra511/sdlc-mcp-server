@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, Date, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Date, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from sdlc_forge.db.base import Base, IdMixin, TimestampMixin
@@ -125,3 +125,26 @@ class AcceptanceSpec(IdMixin, TimestampMixin, Base):
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
     story_key: Mapped[str] = mapped_column(String(16), nullable=False)
     scenarios: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+
+
+class DeliveryFlow(IdMixin, TimestampMixin, Base):
+    """The team-by-team delivery flow of a project (services/flow.py): who owns each stage."""
+
+    __tablename__ = "delivery_flows"
+    __table_args__ = (UniqueConstraint("project_id", name="uq_delivery_flows_project"),)
+
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    owners: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class StageSignoff(IdMixin, TimestampMixin, Base):
+    """A person's sign-off of a delivery stage, with the checks as they were at that moment."""
+
+    __tablename__ = "stage_signoffs"
+    __table_args__ = (Index("ix_stage_signoffs_project_stage", "project_id", "stage"),)
+
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    stage: Mapped[str] = mapped_column(String(32), nullable=False)
+    approver: Mapped[str] = mapped_column(String(200), nullable=False)
+    note: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    evidence: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)

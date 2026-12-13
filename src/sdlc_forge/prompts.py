@@ -30,6 +30,33 @@ def register(app: App) -> None:
    their explicit approval before calling again with the confirm_token.
 """
 
+    @server.prompt(name="deliver_project", title="Deliver an application from requirements")
+    def deliver_project(project: str) -> str:
+        """Run the whole delivery like a software company: team stages with exit checks and sign-offs."""
+        return f"""Deliver project `{project}` from its requirements to a released, handed-over application.
+
+Start the delivery flow with `flow_start` (ask the user who owns each stage) and keep `flow_status` as the
+status board: it shows every team stage, its exit checks with the tool to use next, and what blocks the
+current phase. Work stage by stage, and at the end of each ask the stage's approver to sign off
+(`flow_signoff`, confirmed by the user), then `lifecycle_advance`.
+
+1. Analysis (product owner): `kickoff_interview`, `write_prd`, `write_user_stories`: requirements with
+   acceptance criteria, approved by the client; MUST stories with Given/When/Then criteria.
+2. Architecture (tech lead) and UX (design lead): one design proposal (`design_proposal_format`,
+   `design_apply`): the data model with every business rule, the API, personas, screens and journeys,
+   each linked to its stories; ADRs, threat model and NFR measures (`design_review`).
+3. Backend and frontend (tech lead, design lead): `backend_scaffold`, `backend_add_auth`, `backend_generate`,
+   `frontend_scaffold`, `frontend_generate`, migrations and seed; `test_run`, `quality_lint`,
+   `quality_typecheck`; `ux_audit` for accessibility. Implement custom endpoints in the services.
+4. QA (QA lead): `acceptance_define` for every criterion, `acceptance_run`; fix failures or log defects.
+5. DevOps (DevOps lead): CI (`ci_generate`), scans, containers, staging deploy and smoke test.
+6. Release (product owner): UAT checklist, `release_approve` with the client's name, notes, publish,
+   `handover_package`.
+
+Report progress with the board after each stage. Sign-offs, approvals and overrides are the user's.
+{_CONFIRM_RULE}
+"""
+
     @server.prompt(name="kickoff_interview", title="Project kickoff interview")
     def kickoff_interview(idea: str, project: str | None = None) -> str:
         """Interview the user to turn an idea into a project with a vision and stakeholders (inception)."""

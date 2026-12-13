@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from sdlc_forge.services import gates
+from sdlc_forge.services import flow, gates
 from sdlc_forge.services import projects as svc
 from sdlc_forge.services.common import Methodology, Phase, get_project
 
@@ -106,6 +106,53 @@ def register(app: App) -> None:
                 if evaluate_next and idx + 1 < len(svc.PHASES):
                     out["next_gate"] = gates.evaluate(s, p, svc.PHASES[idx + 1])
             return out
+
+    @ts.tool("project", title="Start the delivery flow")
+    def flow_start(project: str, owners: dict[str, str] | None = None) -> dict[str, Any]:
+        """Run the project team by team: analysis (product owner signs off), architecture (tech lead), ux
+        (design lead), backend (tech lead), frontend (design lead), qa (QA lead), devops (DevOps lead) and
+        release (product owner). owners maps a stage to the person who owns it, e.g. {"ux": "Priya"}. Once
+        started, leaving a lifecycle phase needs the sign-off of every stage working in it. Call again to
+        change owners."""
+        with app.db.session() as s:
+            return flow.start(s, get_project(s, project), owners or {})
+
+    @ts.tool("project", title="Delivery status board", read_only=True)
+    def flow_status(project: str, write_file: bool = True) -> dict[str, Any]:
+        """Every team stage with its owner, exit checks (passing or not, with the evidence and the tool to
+        use next), state (not_started, in_progress, ready_for_signoff, signed_off, reopened when a check fails
+        after sign-off) and sign-off; what blocks the current phase and the next actions. write_file writes
+        docs/delivery/status.md."""
+        with app.db.session() as s:
+            p = get_project(s, project)
+            return flow.board(s, app.workspace, p) if write_file else flow.status(s, p)
+
+    @ts.tool("project", title="Record a stage sign-off")
+    def flow_signoff(
+        project: str,
+        stage: Literal["analysis", "architecture", "ux", "backend", "frontend", "qa", "devops", "release"],
+        approver: str,
+        note: str = "",
+        confirm_token: str | None = None,
+    ) -> dict[str, Any]:
+        """Record that a named person (the stage's approver role) signed off a stage whose checks all pass.
+        Only for a sign-off the user gave you; the first call returns a summary and a confirm_token, and the
+        sign-off is recorded when called again with the token after the user approves."""
+        with app.db.session() as s:
+            p = get_project(s, project)
+            failing = [c["check"] for c in flow.check_stage(s, p, flow.BY_ID[stage]) if not c["passed"]]
+            if failing:
+                return {"signed_off": False, "failing": failing, "board": flow.status(s, p)["next_actions"]}
+            gate = app.confirm_gate(
+                "flow_signoff",
+                {"project": p.slug, "stage": stage, "approver": approver, "note": note},
+                f"Record that {approver} ({flow.BY_ID[stage].approver}) signed off the {stage} stage "
+                f"of {p.name}.",
+                confirm_token,
+            )
+            if gate is not None:
+                return gate
+            return {"signed_off": True, **flow.signoff(s, p, stage, approver, note)}
 
     @ts.tool("project", title="Advance the lifecycle phase")
     def lifecycle_advance(

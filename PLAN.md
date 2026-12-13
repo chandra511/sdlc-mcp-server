@@ -532,4 +532,7 @@ its tools; the server validates, enforces, generates and tracks coverage. It nev
   results per story and criterion, and the `acceptance-passed` release gate rule.)*
 - **E. Delivery flow.** Team-by-team stages (analyst, architect, UX, backend, frontend, QA, DevOps, release)
   with exit gates, approval points and a status board.
+  *(Built 2026-12-13: `flow_start`, `flow_status` (board in docs/delivery/status.md), `flow_signoff` with user
+  confirmation, the `stages-signed-off` rule on every lifecycle gate once the flow is started, the
+  accessibility audit recorded as evidence, and the `deliver_project` prompt.)*
 - **F. Proof run.** A sample app from written requirements through CI, staging, release and handover.

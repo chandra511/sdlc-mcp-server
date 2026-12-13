@@ -413,3 +413,20 @@ def describe(project: Project | None = None) -> list[dict[str, Any]]:
             }
         )
     return out
+
+
+def _stages_signed_off(s: Session, p: Project) -> tuple[bool, Any]:
+    from sdlc_forge.services import flow
+
+    return flow.phase_signed_off(s, p)
+
+
+# With the delivery flow started (flow_start), leaving a phase also needs the sign-off of its team stages.
+for _rules in GATES.values():
+    _rules.append(
+        Rule(
+            "stages-signed-off",
+            "Every team stage of this phase is signed off (only once the delivery flow is started)",
+            _stages_signed_off,
+        )
+    )

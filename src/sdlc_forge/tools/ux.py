@@ -188,11 +188,31 @@ def register(app: App) -> None:
         against WCAG 2.1 A/AA and save a full-page screenshot to docs/ux/screenshots/<screen>.png. Serious and
         critical problems fail the audit. Needs backend_install and frontend_install; install_browser=true
         installs Playwright's Chromium first."""
+        from sdlc_forge.db.models import TestRun
         from sdlc_forge.services import frontend
 
         with app.db.session() as s:
             p = get_project(s, project)
-        return await frontend.ux_audit(app.workspace, app.runner, p, install_browser=install_browser)
+            out = await frontend.ux_audit(app.workspace, app.runner, p, install_browser=install_browser)
+            if out.get("audited"):
+                s.add(
+                    TestRun(
+                        project_id=p.id,
+                        kind="a11y",
+                        tool="axe-core",
+                        ok=bool(out["ok"]) and out["blocking"] == 0,
+                        total=out["audited"],
+                        passed=sum(1 for i in out["screens"] if not i["blocking"]),
+                        failed=sum(1 for i in out["screens"] if i["blocking"]),
+                        duration_seconds=float(out.get("duration_seconds") or 0),
+                        failures=[
+                            {"test": i["screen"], "kind": "a11y", "message": str(i["blocking"])[:500]}
+                            for i in out["screens"]
+                            if i["blocking"]
+                        ],
+                    )
+                )
+            return out
 
     @ts.tool("ux", title="Write the UX documents")
     def ux_document(project: str) -> dict[str, Any]:

@@ -81,6 +81,19 @@ The frontend gets the same rules: forms check them before sending, and detail pa
 Example (a bakery order): quantity 1-50, pickup date in the future, `total = quantity * product.price`, the
 product must be available, staff move an order new -> baking -> ready, a customer may only cancel a new one.
 
+### Delivery flow (team stages, sign-offs, status board)
+
+`flow_start` runs a project team by team, like a software company: analysis, architecture, UX, backend,
+frontend, QA, DevOps and release. Each stage has an owner, an approver role (product owner, tech lead,
+design lead, QA lead, DevOps lead) and exit checks built from the evidence the other tools record (the gate
+rules plus stories written per requirement, recorded backend and frontend test runs and the accessibility
+audit). `flow_signoff` records a named person's sign-off of a stage whose checks pass, after the user
+confirms it (confirm token). Once the flow is started, every lifecycle gate also needs the sign-off of the
+stages working in that phase (`stages-signed-off`). `flow_status` is the status board: per stage the owner,
+checks, state (`in_progress`, `ready_for_signoff`, `signed_off`, `reopened` when a check fails after
+sign-off), what blocks the phase and the next actions, written to `docs/delivery/status.md`. The
+`deliver_project` prompt walks an agent through the whole flow.
+
 ### From requirements to design (design proposals and story traceability)
 
 The agent turns the requirements and stories into one design proposal (`design_proposal_format` gives the
