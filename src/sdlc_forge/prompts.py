@@ -314,8 +314,11 @@ Then:
 
 1. `test_plan_generate` for the test strategy and the coverage target, and `test_report` for the current
    state (failures, coverage, flaky candidates).
-2. For each story: `test_cases_from_story` writes acceptance-test stubs from its Gherkin criteria;
-   implement every stub (no skipped tests left behind).
+2. For each story, turn every Given/When/Then criterion into an executable scenario with
+   `acceptance_define`: Given = sign in as a role ({{"as": "customer"}}) and create the data you need with
+   requests (save ids with "save"); When = the request or UI action; Then = the status, response fields
+   ({{"json": ...}}) or visible text. Prove the rules too: the wrong role gets 403, bad input 422. Then
+   `acceptance_run`; the release gate needs every MUST story passing.
 3. Add unit tests for service logic and edge cases (validation, permissions, empty and maximum inputs),
    API tests for status codes and error bodies, and e2e tests for the main user journeys.
 4. Run `test_run` (or `backend_test` / `frontend_test` / `frontend_e2e`). For each real failure,

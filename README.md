@@ -94,6 +94,19 @@ story needs an endpoint, and a screen when there is a frontend). Nothing is stor
 test file names the story key and is not only skipped stubs) and writes `docs/traceability-stories.md`. The
 design gate has a `stories-designed` rule built on it.
 
+### Acceptance tests from acceptance criteria
+
+Each Given/When/Then criterion of a story becomes one or more executable scenarios (`acceptance_define`,
+`testing` toolset): API steps (`as` a role, `request` "POST /api/v1/orders" with a `body`, expected `status`
+and `json` subset, `save` values for later steps) or UI steps (`open`, `fill` by label, `click`, `see`,
+`url`), with variables like `{tomorrow}` and saved ids. The server checks every request against the API
+design, the roles and the variables, and warns about criteria of MUST stories without a scenario.
+`acceptance_run` generates `frontend/e2e/acceptance/<story>.spec.ts` and runs it with Playwright against a
+fresh, seeded backend (signing in with the per-role demo accounts), and records the result per story and
+criterion. The release gate (`staging -> release`) has an `acceptance-passed` rule: every criterion of every
+MUST story has a scenario and all pass in the latest run. `acceptance_list` shows the scenarios, the review
+and that status.
+
 ### User experience (`ux` toolset)
 
 The UX team's work is data too, designed after the data model and API and checked against them.

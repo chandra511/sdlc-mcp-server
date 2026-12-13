@@ -527,6 +527,9 @@ its tools; the server validates, enforces, generates and tracks coverage. It nev
   the test part of the gate comes with D.)*
 - **D. Acceptance tests from criteria.** Given/When/Then to real API and Playwright tests, required by the
   release gate.
+  *(Built 2026-12-13: `acceptance_define` / `acceptance_list` / `acceptance_remove` / `acceptance_run`,
+  scenarios checked against the API design and roles, generated Playwright specs for API and UI steps,
+  results per story and criterion, and the `acceptance-passed` release gate rule.)*
 - **E. Delivery flow.** Team-by-team stages (analyst, architect, UX, backend, frontend, QA, DevOps, release)
   with exit gates, approval points and a status board.
 - **F. Proof run.** A sample app from written requirements through CI, staging, release and handover.

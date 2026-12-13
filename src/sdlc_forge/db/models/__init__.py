@@ -4,6 +4,7 @@ from sdlc_forge.db.models.audit import AuditEvent
 from sdlc_forge.db.models.build import Build
 from sdlc_forge.db.models.delivery import Deployment, Incident, Release, Secret
 from sdlc_forge.db.models.design import (
+    AcceptanceSpec,
     ApiEndpoint,
     ArchitectureDecision,
     Component,
@@ -19,6 +20,7 @@ from sdlc_forge.db.models.requirements import Requirement, story_requirements
 from sdlc_forge.db.models.tracker import TrackerComment, TrackerLink
 
 __all__ = [
+    "AcceptanceSpec",
     "ApiEndpoint",
     "ArchitectureDecision",
     "AuditEvent",

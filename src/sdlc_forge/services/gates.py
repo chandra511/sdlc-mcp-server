@@ -173,6 +173,15 @@ def _stories_designed(s: Session, p: Project) -> tuple[bool, Any]:
     return not gaps, {**cov["summary"], "gaps": gaps[:20]}
 
 
+def _acceptance_passed(s: Session, p: Project) -> tuple[bool, Any]:
+    from sdlc_forge.services import acceptance
+
+    st = acceptance.status(s, p)
+    if not st["stories"]:
+        return True, {"note": "no MUST story with acceptance criteria"}
+    return not st["gaps"], {"last_run": st["last_run"], "gaps": st["gaps"][:20]}
+
+
 def _ux_designed(s: Session, p: Project) -> tuple[bool, Any]:
     from sdlc_forge.services import ux
 
@@ -279,6 +288,11 @@ GATES: dict[tuple[str, str], list[Rule]] = {
     ],
     ("staging", "release"): [
         Rule("staging-healthy", "The latest staging deployment is healthy", ev.staging_healthy),
+        Rule(
+            "acceptance-passed",
+            "Every criterion of every MUST story has an acceptance scenario, passing in the latest run",
+            _acceptance_passed,
+        ),
         Rule(
             "smoke-after-deploy",
             "A smoke test passed after the latest staging deployment",

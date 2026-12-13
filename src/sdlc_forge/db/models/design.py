@@ -114,3 +114,14 @@ class UxDesign(IdMixin, TimestampMixin, Base):
     screens: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     journeys: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
     theme: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
+class AcceptanceSpec(IdMixin, TimestampMixin, Base):
+    """Executable acceptance scenarios of one story (services/acceptance.py), one or more per criterion."""
+
+    __tablename__ = "acceptance_specs"
+    __table_args__ = (UniqueConstraint("project_id", "story_key", name="uq_acceptance_specs_story"),)
+
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    story_key: Mapped[str] = mapped_column(String(16), nullable=False)
+    scenarios: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)

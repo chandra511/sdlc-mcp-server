@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
 
+from pydantic import BaseModel, Field
+
+from sdlc_forge.services import acceptance
 from sdlc_forge.services import testing as svc
 from sdlc_forge.services.common import get_project
 
@@ -15,8 +18,68 @@ Priority = Literal["P1", "P2", "P3", "P4"]
 DefectStatus = Literal["open", "in_progress", "fixed", "verified", "closed", "wont_fix"]
 
 
+class AcceptanceStep(BaseModel):
+    """One step. API: as, request ("POST /api/v1/orders"), body, status, json (expected subset of the
+    response),
+    save ({"order_id": "id"}, dotted paths like "items.0.id"). UI: as, open ("/menu"), click (button or link
+    text), fill ({"Quantity": 2}: by label; selects pick by option text), check (label), see, not_see, url.
+    Strings may use {saved_variable} and {today}, {tomorrow}, {yesterday}, {today+7}, {stamp} (unique)."""
+
+    model_config = {"extra": "allow"}
+
+
+class AcceptanceScenario(BaseModel):
+    name: str = Field(description="short name, e.g. 'customer orders a loaf for tomorrow'")
+    criterion: int = Field(description="which acceptance criterion of the story it proves (1-based)")
+    kind: Literal["api", "ui"] = "api"
+    steps: list[dict[str, Any]] = Field(description=AcceptanceStep.__doc__ or "")
+
+
 def register(app: App) -> None:
     ts = app.toolsets
+
+    @ts.tool("testing", title="Define acceptance scenarios for a story")
+    def acceptance_define(
+        project: str, story: str, scenarios: list[AcceptanceScenario], replace: bool = False
+    ) -> dict[str, Any]:
+        """Turn a story's Given/When/Then acceptance criteria into executable scenarios, at least one per
+        criterion: Given = sign in as a role ({"as": "customer"}) and set up data with requests; When = the
+        request or UI action; Then = the expected status, response fields or visible text. Checked against the
+        API design and roles; the review warns about criteria of MUST stories without a scenario. replace
+        drops the story's other scenarios."""
+        with app.db.session() as s:
+            return acceptance.define(
+                s, get_project(s, project), story.upper(), [x.model_dump() for x in scenarios], replace
+            )
+
+    @ts.tool("testing", title="Remove acceptance scenarios")
+    def acceptance_remove(project: str, story: str, name: str | None = None) -> dict[str, Any]:
+        """Remove one scenario of a story, or all of them (no name)."""
+        with app.db.session() as s:
+            return acceptance.remove(s, get_project(s, project), story, name)
+
+    @ts.tool("testing", title="Acceptance scenarios and coverage", read_only=True)
+    def acceptance_list(project: str) -> dict[str, Any]:
+        """The scenarios per story, the review (unknown endpoints or roles, untested criteria of MUST stories)
+        and the release status (per MUST story: criteria without a scenario, passing in the latest run)."""
+        with app.db.session() as s:
+            p = get_project(s, project)
+            return {
+                "scenarios": acceptance.specs(s, p),
+                "review": acceptance.review(s, p),
+                **acceptance.status(s, p),
+            }
+
+    @ts.tool("testing", title="Run the acceptance tests")
+    async def acceptance_run(project: str, install_browser: bool = False) -> dict[str, Any]:
+        """Generate frontend/e2e/acceptance/<story>.spec.ts from the scenarios and run them with Playwright
+        against a fresh, migrated and seeded backend (demo accounts <role>@example.com) and the app. The
+        result is recorded per story and criterion; the release gate needs every MUST story passing.
+        install_browser installs Playwright's Chromium first."""
+        with app.db.session() as s:
+            return await acceptance.run(
+                s, app.workspace, app.runner, get_project(s, project), install_browser=install_browser
+            )
 
     @ts.tool("testing", title="Run tests and record results")
     async def test_run(
