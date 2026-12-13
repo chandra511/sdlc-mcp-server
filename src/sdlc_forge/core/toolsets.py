@@ -25,6 +25,7 @@ CATALOG: dict[str, str] = {
     "requirements": "Stakeholders, requirements, validation, traceability",
     "planning": "Epics, stories, tasks, sprints, risks, roadmap",
     "architecture": "ADRs, components, C4 diagrams, API and data-model design",
+    "ux": "Personas, screens, journeys, design system, wireframes and accessibility audit",
     "backend": "Backend scaffolding and code generation (FastAPI, Django or Express stack pack)",
     "frontend": "Frontend scaffolding and code generation (React + Vite or Next.js frontend pack)",
     "database": "Models, migrations (Alembic, Django or Knex), seed, backup/restore",
@@ -49,11 +50,12 @@ CATALOG: dict[str, str] = {
 #: toolset is always on; toolsets_enable adds more at any time.
 PROFILES: dict[str, tuple[str, ...]] = {
     # inception and design: what to build, the plan, the architecture and the API/data design
-    "plan": ("project", "requirements", "planning", "architecture", "docs", "governance", "tracker"),
+    "plan": ("project", "requirements", "planning", "architecture", "ux", "docs", "governance", "tracker"),
     # construction: generate, test, review and commit the code, and its pipeline
     "build": (
         "project",
         "architecture",
+        "ux",
         "backend",
         "frontend",
         "database",

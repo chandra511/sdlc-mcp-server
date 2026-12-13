@@ -14,27 +14,136 @@ import { insertRow } from "./services/base.js";
 
 const SEED_PASSWORD = "ChangeMe-Seed-123"; // development seed data only
 
+// prettier-ignore
+const SAMPLES: Record<string, (string | number)[]> = {
+  "User.email": [
+    "olivia.martin@example.com",
+    "liam.chen@example.com",
+    "amara.okafor@example.com",
+    "noah.fischer@example.com",
+    "sofia.rossi@example.com",
+    "mateo.garcia@example.com",
+    "priya.sharma@example.com",
+    "lucas.dubois@example.com",
+    "hana.suzuki@example.com",
+    "ethan.walker@example.com",
+    "zara.ahmed@example.com",
+    "jonas.berg@example.com",
+  ],
+  "User.full_name": [
+    "Olivia Martin",
+    "Liam Chen",
+    "Amara Okafor",
+    "Noah Fischer",
+    "Sofia Rossi",
+    "Mateo Garcia",
+    "Priya Sharma",
+    "Lucas Dubois",
+    "Hana Suzuki",
+    "Ethan Walker",
+    "Zara Ahmed",
+    "Jonas Berg",
+  ],
+  "Product.name": [
+    "Sourdough loaf",
+    "Butter croissant",
+    "Cinnamon roll",
+    "Rye bread",
+    "Almond tart",
+    "Baguette",
+    "Lemon drizzle cake",
+    "Focaccia",
+    "Chocolate eclair",
+    "Seeded bagel",
+    "Apple turnover",
+    "Brioche bun",
+  ],
+  "Product.price": [
+    "4.50",
+    "3.20",
+    "2.80",
+    "5.00",
+    "6.75",
+    "2.40",
+    "18.00",
+    "4.10",
+    "3.60",
+    "2.90",
+    "3.30",
+    "1.80",
+  ],
+  "Order.quantity": [
+    2,
+    1,
+    6,
+    3,
+    12,
+    4,
+    2,
+    1,
+    8,
+    5,
+  ],
+  "Order.note": [
+    "Ready for pickup after 9am.",
+    "Please slice the loaf.",
+    "No nuts, please - allergy.",
+    "Gift wrap if possible.",
+    "Customer will call on arrival.",
+    "Extra icing on top.",
+    "Deliver to the side entrance.",
+    "Leave with the front desk.",
+  ],
+  "Tag.label": [
+    "Bread",
+    "Pastries",
+    "Cakes",
+    "Drinks",
+    "Seasonal",
+    "Gluten free",
+    "Savoury",
+    "Gifts",
+  ],
+};
+
+/** The n-th realistic value, numbered once the list runs out when the field must be unique. */
+function sample<T>(values: T[], n: number, unique = false, maxLen = 0): T {
+  let value: unknown = values[(n - 1) % values.length];
+  if (unique && n > values.length && typeof value === "string") {
+    const suffix = String(Math.floor((n - 1) / values.length) + 1);
+    const at = value.indexOf("@");
+    value = at > 0 ? `${value.slice(0, at)}${suffix}${value.slice(at)}` : `${value} ${suffix}`;
+  }
+  if (maxLen > 0 && typeof value === "string") value = value.slice(0, maxLen);
+  return value as T;
+}
+
 export async function seed(count: number): Promise<Record<string, number>> {
   const k = db();
   const created: Record<string, number> = {};
   const pools: Record<string, (string | number)[]> = {};
   const passwordHash = await hashPassword(SEED_PASSWORD);
   pools.User = [];
-  for (let n = 1; n <= count; n++) {
+  const demoRoles = ["customer", "staff"]; // one demo account per role: <role>@example.com
+  for (let n = 1; n <= count + demoRoles.length; n++) {
     const data: Row = {};
-    data.email = `email${n}@example.com`;
+    data.email = sample(SAMPLES["User.email"]!, n, true, 320);
     data.password_hash = passwordHash;
-    data.full_name = `full_name-${n}`.slice(0, 120);
+    data.full_name = sample(SAMPLES["User.full_name"]!, n, false, 120);
     data.role = "customer";
     data.is_active = true;
+    if (n > count) {
+      data.email = `${demoRoles[n - count - 1]}@example.com`;
+      data.role = demoRoles[n - count - 1];
+    }
     pools.User.push(await insertRow(k, UserMeta, data));
   }
   created.User = count;
   pools.Product = [];
   for (let n = 1; n <= count; n++) {
     const data: Row = {};
-    data.name = `name-${n}`.slice(0, 120);
-    data.price = "12.50";
+    data.name = sample(SAMPLES["Product.name"]!, n, true, 120);
+    data.price = sample(SAMPLES["Product.price"]!, n, false, 0);
     pools.Product.push(await insertRow(k, ProductMeta, data));
   }
   created.Product = count;
@@ -42,8 +151,8 @@ export async function seed(count: number): Promise<Record<string, number>> {
   for (let n = 1; n <= count; n++) {
     const data: Row = {};
     data.status = "new";
-    data.quantity = n;
-    data.note = `note text ${n}`;
+    data.quantity = sample(SAMPLES["Order.quantity"]!, n);
+    data.note = sample(SAMPLES["Order.note"]!, n, false, 0);
     const customerPool = pools.User ?? [];
     data.customer_id = customerPool.length ? customerPool[(n - 1) % customerPool.length] : null;
     const productPool = pools.Product ?? [];
@@ -54,7 +163,7 @@ export async function seed(count: number): Promise<Record<string, number>> {
   pools.Tag = [];
   for (let n = 1; n <= count; n++) {
     const data: Row = {};
-    data.label = `label-${n}`.slice(0, 40);
+    data.label = sample(SAMPLES["Tag.label"]!, n, false, 40);
     pools.Tag.push(await insertRow(k, TagMeta, data));
   }
   created.Tag = count;
@@ -70,6 +179,7 @@ async function main(): Promise<void> {
   }
   console.log(JSON.stringify(await seed(Number(values.count))));
   console.log(`Seeded users can log in with password: ${SEED_PASSWORD}`);
+  console.log("Demo accounts: customer@example.com, staff@example.com");
 }
 
 main()

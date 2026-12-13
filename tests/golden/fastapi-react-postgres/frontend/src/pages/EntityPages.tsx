@@ -1,6 +1,6 @@
 // Generic list / detail / form pages, driven by the entity metadata generated from the design.
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
 import { ApiError } from "../api/client";
@@ -9,6 +9,7 @@ import { FieldInput } from "../components/FieldInput";
 import { RelatedValue } from "../components/RelatedValue";
 import { ErrorBanner, Pagination, Spinner } from "../components/ui";
 import { availableTransitions, canDo, canWrite, formatValue, initialValues, toPayload, type Entity, type FieldMeta, type FormValues, type Row } from "../meta";
+import { queryPrefill } from "../screens";
 
 const PAGE_SIZE = 20;
 
@@ -93,7 +94,8 @@ export function EntityListPage({ entity }: { entity: Entity }) {
 }
 
 function titleOf(entity: Entity, row: Row): string {
-  return String(row[entity.titleField] ?? `#${row.id}`);
+  if (entity.titleField === "id") return `#${String(row.id)}`;
+  return String(row[entity.titleField] ?? `#${String(row.id)}`);
 }
 
 export function EntityDetailPage({ entity }: { entity: Entity }) {
@@ -182,6 +184,14 @@ function EntityForm({ entity, mode, id, row }: { entity: Entity; mode: "create" 
   const [original] = useState<FormValues>(() => initialValues(fields, row));
   const [values, setValues] = useState<FormValues>(original);
   const [errors, setErrors] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    // values from the link that opened the form, e.g. ?product_id=3
+    if (mode !== "create") return;
+    const known = Object.entries(queryPrefill()).filter(([k]) => fields.some((f) => f.name === k));
+    if (known.length > 0) setValues((prev) => ({ ...prev, ...Object.fromEntries(known) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const save = useMutation({
     mutationFn: (payload: Record<string, unknown>) =>

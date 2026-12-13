@@ -516,6 +516,10 @@ its tools; the server validates, enforces, generates and tracks coverage. It nev
 - **C. UX phase.** Personas, journeys and a screen list derived from stories; screen types (catalogue,
   detail, multi-step form, dashboard, board, calendar); a design system (tokens, light/dark); wireframes;
   readable labels and realistic seed data; an accessibility check and per-screen screenshots.
+  *(Built 2026-12-13: `ux` toolset with personas, screens checked against the API's roles, journeys, a design
+  system with automatic WCAG AA contrast, `docs/ux` README and wireframes, generated screen views in React
+  and Next.js, realistic seed data with demo accounts per role, `ux_audit` (axe-core + screenshots) and a
+  `ux-designed` rule on the design gate.)*
 - **B. Requirements to design.** A design proposal format (entities, rules, endpoints, roles, screens linked to
   stories), `design_apply`, and a traceability gate: no must-have story without endpoint, screen and test.
 - **D. Acceptance tests from criteria.** Given/When/Then to real API and Playwright tests, required by the

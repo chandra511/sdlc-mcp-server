@@ -143,7 +143,7 @@ Then:
 4. Record each significant decision with `adr_create` (use the `write_adr` prompt): architecture style,
    language/framework, database, authentication approach, hosting/deployment.
 5. Check the picture with `architecture_diagram` (context and container) and show it to the user.
-6. Continue with `design_data_model`, then `design_api`, then `design_review`.
+6. Continue with `design_data_model`, then `design_api`, then `design_ux`, then `design_review`.
 {_CONFIRM_RULE}
 """
 
@@ -181,6 +181,8 @@ Then:
      access create_only/read_only, write_roles (who may set a field), a `workflow` for each status field
      (transitions with from/to/roles), `computed` fields (e.g. total = quantity * product.price) and
      `checks` on referenced records (e.g. the product must be available). Give fields human labels.
+   - `examples` for text fields whose sample data would otherwise read like "name-1" (product names, titles):
+     the seed data and the wireframes use them, so the demo looks like the real business.
 3. Fix every error from the validation report; discuss warnings with the user.
 4. Show the ER diagram (`data_model_diagram`) and confirm it with the user.
 5. Record decisions with real trade-offs (e.g. soft delete, UUID vs integer ids, multi-tenancy) as ADRs.
@@ -203,6 +205,28 @@ Then:
 {_CONFIRM_RULE}
 """
 
+    @server.prompt(name="design_ux", title="Design the user experience")
+    def design_ux(project: str) -> str:
+        """Personas, screens per task, journeys and the design system, checked against the API and roles."""
+        return f"""Design the user experience for project `{project}` (after the data model and the API).
+
+1. Personas (`ux_personas_define`): one per kind of user in the stories, each with the app role it signs in
+   with (a value of User.role; `visitor` for people who are not signed in), goals, frustrations and devices.
+2. Screens (`ux_screens_define`), one per task a persona does, not one per table. Pick the type that fits:
+   `catalogue` (cards to browse and pick, with an `action` that starts a form prefilled with the card),
+   `wizard` (a create form in steps), `form`, `list`, `board` (records in columns by their workflow status,
+   with the workflow's buttons), `calendar` (by a date field), `dashboard` (count / sum / by_state widgets).
+   Give each the roles that use it and the story keys it serves. Every MUST story needs a screen.
+3. Journeys (`ux_journeys_define`): the main path of each persona through the screens, step by step.
+4. Design system (`ux_design_system_set`): the brand colour (adjusted to meet WCAG AA automatically), font,
+   corner radius, density and light/dark mode.
+5. `ux_review`: fix every error (a screen a role cannot use, a form missing a required field, a journey
+   through a screen the persona may not open). Show the user docs/ux/wireframes.html and agree the screens.
+6. After `frontend_generate` and `frontend_install`, run `ux_audit` (axe-core WCAG 2.1 AA in Chromium, one
+   screenshot per screen in docs/ux/screenshots) and fix every serious or critical finding.
+{_CONFIRM_RULE}
+"""
+
     @server.prompt(name="design_review", title="Run the design review")
     def design_review_prompt(project: str) -> str:
         """Close the design phase: threats, NFR measures, review findings, gate."""
@@ -214,6 +238,7 @@ Then:
 2. `nfr_checklist`: for each NFR, record the concrete measures with `nfr_address` (use the suggestions as a
    starting point, but make them specific to this design).
 3. `design_review`: fix the errors, discuss warnings, and ask the user the reviewer questions that apply.
+   `ux_review` must have no errors either (the design gate checks it for projects with a frontend).
 4. `architecture_document` to write docs/architecture/README.md and docs/security/threat-model.md.
 5. Make sure a sprint is planned (`plan_sprint` prompt), then `lifecycle_gates` for design -> implementation.
    If it passes and the user agrees, `lifecycle_advance` to 'implementation'.

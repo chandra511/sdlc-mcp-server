@@ -101,3 +101,16 @@ class Threat(IdMixin, TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="open")
     source: Mapped[str] = mapped_column(String(16), nullable=False, default="manual")  # generated | manual
     signature: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+
+class UxDesign(IdMixin, TimestampMixin, Base):
+    """The UX design of a project: personas, screens, journeys and the design system (services/ux.py)."""
+
+    __tablename__ = "ux_designs"
+    __table_args__ = (UniqueConstraint("project_id", name="uq_ux_designs_project"),)
+
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    personas: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    screens: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    journeys: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, default=list)
+    theme: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)

@@ -88,6 +88,11 @@ class FieldSpec(BaseModel):
     example: str | int | float | bool | None = Field(
         None, description="a realistic sample value (used for test and seed data; required with pattern)"
     )
+    examples: list[str | int | float] = Field(
+        default_factory=list,
+        description="realistic values for demo/seed data, e.g. ['Sourdough loaf', 'Croissant'] "
+        "(without them, values are picked from the field and entity names)",
+    )
 
 
 class TransitionSpec(BaseModel):

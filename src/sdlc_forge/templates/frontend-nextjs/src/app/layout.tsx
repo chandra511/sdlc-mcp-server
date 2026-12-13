@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 
 import { APP_NAME } from "../app.config";
 import "../styles.css";
+import "../theme.css";
 import { Providers } from "./providers";
 
 // Every response carries a fresh CSP nonce (src/proxy.ts), so pages are rendered per request.

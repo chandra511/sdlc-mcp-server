@@ -1,14 +1,22 @@
 "use client";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect } from "react";
 
 import { APP_NAME, AUTH_ENABLED } from "../app.config";
 import { useAuth } from "../auth/AuthContext";
-import { ENTITIES } from "../entities";
-import { canDo } from "../meta";
+import { Spinner } from "../components/ui";
+import { homeFor, navItems } from "../screens";
 
 export default function Home() {
-  const { user } = useAuth();
-  const visible = ENTITIES.filter((e) => e.api.list && canDo(e, "list", user));
+  const { user, loading } = useAuth();
+  const router = useRouter();
+  const home = loading ? null : homeFor(user);
+  useEffect(() => {
+    if (home) router.replace(home);
+  }, [home, router]);
+  if (loading || home) return <Spinner />;
+  const visible = navItems(user);
   return (
     <section>
       <h1>{APP_NAME}</h1>
@@ -18,10 +26,10 @@ export default function Home() {
         </p>
       )}
       <ul className="cards">
-        {visible.map((e) => (
-          <li key={e.name}>
-            <Link className="card" href={e.route}>
-              {e.plural}
+        {visible.map((item) => (
+          <li key={item.route}>
+            <Link className="card" href={item.route}>
+              {item.label}
             </Link>
           </li>
         ))}

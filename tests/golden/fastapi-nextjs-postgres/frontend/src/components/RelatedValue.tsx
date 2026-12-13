@@ -23,6 +23,7 @@ export function RelatedValue({ field, value }: { field: FieldMeta; value: unknow
       staleTime: 60_000,
     })),
   });
+  if (target?.name === "User" && user && ids.length === 1 && ids[0] === String(user.id)) return <>You</>;
   if (!target || !canGet || ids.length === 0) return <>{formatValue(field, value)}</>;
   const names = shown.map((id, i) => {
     const row = rows[i]?.data;

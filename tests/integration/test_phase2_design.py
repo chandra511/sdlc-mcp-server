@@ -104,6 +104,7 @@ async def test_design_phase_end_to_end(app: App) -> None:
             "api-designed",
             "threat-model",
             "nfrs-addressed",
+            "ux-designed",
             "sprint-planned",
         }
 
@@ -481,6 +482,20 @@ async def test_design_phase_end_to_end(app: App) -> None:
         assert (root / "docs/security/threat-model.md").is_file() and doc["review_ready"]
 
         res = await call(c, "lifecycle_advance", project=slug, to_phase="implementation")
+        assert failing(res) == {"ux-designed", "sprint-planned"}
+
+        # ---- UX: a persona and a screen they can use --------------------------------------
+        await call(c, "ux_personas_define", project=slug, personas=[{"name": "shopper", "role": "customer"}])
+        out = await call(
+            c,
+            "ux_screens_define",
+            project=slug,
+            screens=[{"name": "my_orders", "type": "list", "entity": "Order"}],
+        )
+        assert out["review"]["valid"], out["review"]["issues"]
+        assert (root / "docs/ux/README.md").is_file() and (root / "docs/ux/wireframes.html").is_file()
+
+        res = await call(c, "lifecycle_advance", project=slug, to_phase="implementation")
         assert failing(res) == {"sprint-planned"}
         await call(
             c,
@@ -525,6 +540,7 @@ async def test_design_tools_listed(app: App) -> None:
             "write_adr",
             "design_data_model",
             "design_api",
+            "design_ux",
             "design_review",
         } <= prompts
         listing = {t["name"]: t["status"] for t in await call(c, "toolsets_list")}

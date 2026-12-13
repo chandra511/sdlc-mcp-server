@@ -10,7 +10,7 @@ from typing import Any
 
 from sdlc_forge.db.models import ApiEndpoint, DataEntity
 from sdlc_forge.services import codegen_python as cg
-from sdlc_forge.services import datamodel
+from sdlc_forge.services import datamodel, sampledata
 
 HEADER = cg.HEADER
 INT_MAX = 2_147_483_647
@@ -734,6 +734,8 @@ def build_entity_tests(
 
 def build_seed(entities: list[DataEntity], by_name: dict[str, DataEntity]) -> str:
     order = cg.required_fk_order(entities)
+    demo: list[str] = []
+    table: dict[str, list[Any]] = {}
     has_pw = any(any(datamodel.is_secret(f["name"]) for f in e.fields) for e in entities)
     lines = [
         HEADER,
@@ -765,6 +767,7 @@ def build_seed(entities: list[DataEntity], by_name: dict[str, DataEntity]) -> st
     lines += [
         "",
         'SEED_PASSWORD = "ChangeMe-Seed-123"  # noqa: S105  # nosec B105 - development seed data only',
+        "__SAMPLES__",
         "",
         "",
         "def seed(count: int) -> dict[str, int]:",
@@ -776,7 +779,13 @@ def build_seed(entities: list[DataEntity], by_name: dict[str, DataEntity]) -> st
     ]
     for e in order:
         lines.append(f"        pools[{e.name!r}] = []")
-        lines.append("        for n in range(1, count + 1):")
+        roles = sampledata.demo_roles(e)
+        if roles:
+            demo = roles
+            lines.append(f"        demo_roles = {roles!r}  # one demo account per role: <role>@example.com")
+            lines.append("        for n in range(1, count + 1 + len(demo_roles)):")
+        else:
+            lines.append("        for n in range(1, count + 1):")
         lines.append("            data = {}")
         for c in datamodel.columns(e, by_name):
             if c.get("generated"):
@@ -793,8 +802,22 @@ def build_seed(entities: list[DataEntity], by_name: dict[str, DataEntity]) -> st
             if datamodel.is_secret(c["name"]):
                 lines.append(f"            data[{c['name']!r}] = hash_password(SEED_PASSWORD)")
                 continue
-            lines.append(f"            data[{c['name']!r}] = {cg._value(c, json_mode=False)}")
+            value = sampledata.py_expr(c, e.name, table) or cg._value(c, json_mode=False)
+            lines.append(f"            data[{c['name']!r}] = {value}")
         lines += [
+            *(
+                [
+                    "            if n > count:",
+                    "                data['email'] = f'{demo_roles[n - count - 1]}@example.com'",
+                    *(
+                        ["                data['role'] = demo_roles[n - count - 1]"]
+                        if sampledata.demo_sets_role(e)
+                        else []
+                    ),
+                ]
+                if roles
+                else []
+            ),
             f"            obj = {e.name}.objects.create(**data)",
             f"            pools[{e.name!r}].append(obj)",
             f"        created[{e.name!r}] = count",
@@ -812,9 +835,13 @@ def build_seed(entities: list[DataEntity], by_name: dict[str, DataEntity]) -> st
         "        raise SystemExit('refusing to seed outside dev/test (pass --force if you really mean it)')",
         "    print(seed(args.count))",
         *(["    print(f'Seeded users can log in with password: {SEED_PASSWORD}')"] if has_pw else []),
+        *([f"    print('Demo accounts: {', '.join(r + '@example.com' for r in demo)}')"] if demo else []),
         "",
         "",
         "if __name__ == '__main__':",
         "    main()",
     ]
+    block = sampledata.py_block(table) if table else []
+    at = lines.index("__SAMPLES__")
+    lines[at : at + 1] = block
     return "\n".join(lines) + "\n"

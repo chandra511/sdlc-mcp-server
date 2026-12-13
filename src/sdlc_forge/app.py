@@ -128,6 +128,7 @@ def build_app(settings: Settings) -> App:
         security,
         testing,
         tracker,
+        ux,
     )
 
     core.register(app)
@@ -135,6 +136,7 @@ def build_app(settings: Settings) -> App:
     requirements.register(app)
     planning.register(app)
     architecture.register(app)
+    ux.register(app)
     security.register(app)
     backend.register(app)
     database.register(app)

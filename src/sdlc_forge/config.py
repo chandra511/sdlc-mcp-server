@@ -25,6 +25,7 @@ DEFAULT_TOOLSETS = [
     "requirements",
     "planning",
     "architecture",
+    "ux",
     "backend",
     "frontend",
     "database",

@@ -6,7 +6,7 @@
       "plural": "Orders",
       "route": "/orders",
       "idType": "integer",
-      "titleField": "status",
+      "titleField": "id",
       "listFields": [
         {
           "name": "id",

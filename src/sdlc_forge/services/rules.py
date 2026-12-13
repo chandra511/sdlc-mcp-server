@@ -70,6 +70,7 @@ def norm_field(f: dict[str, Any]) -> dict[str, Any]:
         "write_roles": [str(r).strip() for r in roles if str(r).strip()],
         "label": str(f.get("label") or "").strip(),
         "example": f.get("example"),
+        "examples": list(f.get("examples") or []),
     }
 
 
@@ -325,6 +326,16 @@ def validate(ent: Any, by_name: dict[str, Any]) -> list[dict[str, Any]]:
                     f"{n}: example {f['example']!r} does not match the pattern",
                 )
             )
+        for sample in f.get("examples") or []:
+            if f.get("pattern") and re.fullmatch(f["pattern"], str(sample)) is None:
+                issues.append(
+                    _issue(
+                        "warning",
+                        "example-mismatch",
+                        ent.name,
+                        f"{n}: sample value {sample!r} does not match the pattern (seed data leaves it out)",
+                    )
+                )
         if f.get("date_rule"):
             if f["date_rule"] not in DATE_RULES:
                 issues.append(

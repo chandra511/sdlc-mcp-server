@@ -1,21 +1,25 @@
-import { Link, NavLink, Route, Routes, useNavigate } from "react-router-dom";
+import { Link, Navigate, NavLink, Route, Routes, useNavigate } from "react-router-dom";
 
 import { APP_NAME, AUTH_ENABLED } from "./app.config";
 import { useAuth } from "./auth/AuthContext";
-import { RequireAuth } from "./components/ui";
+import { RequireAuth, Spinner } from "./components/ui";
 import { CUSTOM_ROUTES } from "./customRoutes";
 import { ENTITIES } from "./entities";
-import { canDo } from "./meta";
 import { LoginPage, RegisterPage } from "./pages/AuthPages";
 import { EntityDetailPage, EntityFormPage, EntityListPage } from "./pages/EntityPages";
+import { homeFor, navItems, SCREENS } from "./screens";
+import { GuardedScreen } from "./screens/ScreenPage";
 
 function guard(element: JSX.Element, needsAuth: boolean) {
   return needsAuth ? <RequireAuth>{element}</RequireAuth> : element;
 }
 
 function Home() {
-  const { user } = useAuth();
-  const visible = ENTITIES.filter((e) => e.api.list && canDo(e, "list", user));
+  const { user, loading } = useAuth();
+  if (loading) return <Spinner />;
+  const home = homeFor(user);
+  if (home) return <Navigate to={home} replace />;
+  const visible = navItems(user);
   return (
     <section>
       <h1>{APP_NAME}</h1>
@@ -25,10 +29,10 @@ function Home() {
         </p>
       )}
       <ul className="cards">
-        {visible.map((e) => (
-          <li key={e.name}>
-            <Link className="card" to={e.route}>
-              {e.plural}
+        {visible.map((item) => (
+          <li key={item.route}>
+            <Link className="card" to={item.route}>
+              {item.label}
             </Link>
           </li>
         ))}
@@ -59,9 +63,9 @@ export default function App() {
           {APP_NAME}
         </Link>
         <nav aria-label="Main">
-          {ENTITIES.filter((e) => e.api.list && canDo(e, "list", user)).map((e) => (
-            <NavLink key={e.name} to={e.route}>
-              {e.plural}
+          {navItems(user).map((item) => (
+            <NavLink key={item.route} to={item.route}>
+              {item.label}
             </NavLink>
           ))}
         </nav>
@@ -100,6 +104,9 @@ export default function App() {
             if (e.api.update) routes.push(<Route key={`${e.name}-edit`} path={`${e.route}/:id/edit`} element={guard(<EntityFormPage entity={e} mode="edit" />, Boolean(e.ops.update?.auth))} />);
             return routes;
           })}
+          {SCREENS.map((s) => (
+            <Route key={`screen-${s.name}`} path={s.route} element={<GuardedScreen screen={s} />} />
+          ))}
           {CUSTOM_ROUTES.map((r) => (
             <Route key={r.path} path={r.path} element={guard(r.element, r.auth)} />
           ))}

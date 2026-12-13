@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import resources as pkg_resources
 from typing import Any, ClassVar
 
@@ -25,6 +25,7 @@ from sdlc_forge.core.templates import render
 from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import ApiEndpoint, DataEntity, Project
 from sdlc_forge.services import codegen_ts as ts
+from sdlc_forge.services import ux
 
 FRONTEND = "frontend"
 #: the template folder every pack starts from (framework-neutral React code, e2e test, backend starter)
@@ -48,6 +49,9 @@ class FrontendDesign:
     endpoints: list[ApiEndpoint]
     auth: bool
     default_role: str | None
+    #: src/screens.meta.json (services.ux.screens_meta) and src/theme.css (services.ux.theme_css)
+    screens: dict[str, Any] = field(default_factory=lambda: {"screens": [], "home": {}})
+    theme_css: str = ""
 
     @property
     def user(self) -> DataEntity | None:
@@ -198,6 +202,8 @@ class FrontendPack(ABC):
             GenFile(f"{FRONTEND}/src/entities.meta.json", json.dumps(meta, indent=2) + "\n"),
             GenFile(f"{FRONTEND}/src/entities.ts", ts.build_entities_ts(meta)),
             GenFile(f"{FRONTEND}/src/app.config.json", json.dumps(config, indent=2) + "\n"),
+            GenFile(f"{FRONTEND}/src/screens.meta.json", json.dumps(design.screens, indent=2) + "\n"),
+            GenFile(f"{FRONTEND}/src/theme.css", design.theme_css or ux.theme_css(None)),
         ]
         summary = {
             "operations": len(names),

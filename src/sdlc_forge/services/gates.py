@@ -165,6 +165,22 @@ def _nfrs_addressed(s: Session, p: Project) -> tuple[bool, Any]:
     return not missing, {"must_nfrs_without_design_measures": missing}
 
 
+def _ux_designed(s: Session, p: Project) -> tuple[bool, Any]:
+    from sdlc_forge.services import ux
+
+    if not ((p.stack or {}).get("frontend") or {}).get("framework"):
+        return True, {"note": "the project has no frontend"}
+    report = ux.review(s, p)
+    errors = [i for i in report["issues"] if i["severity"] == "error"]
+    ok = report["personas"] > 0 and report["screens"] > 0 and not errors
+    return ok, {
+        "personas": report["personas"],
+        "screens": report["screens"],
+        "journeys": report["journeys"],
+        "errors": errors[:20],
+    }
+
+
 def _sprint_planned(s: Session, p: Project) -> tuple[bool, Any]:
     if p.methodology != "scrum":
         return True, {"note": f"{p.methodology} projects do not need a sprint"}
@@ -211,6 +227,11 @@ GATES: dict[tuple[str, str], list[Rule]] = {
             _threat_model,
         ),
         Rule("nfrs-addressed", "Every MUST non-functional requirement has design measures", _nfrs_addressed),
+        Rule(
+            "ux-designed",
+            "Personas and screens are designed and ux_review reports no errors (projects with a frontend)",
+            _ux_designed,
+        ),
         Rule("sprint-planned", "A sprint is planned (Scrum projects)", _sprint_planned),
     ],
     ("implementation", "testing"): [

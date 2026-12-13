@@ -81,6 +81,28 @@ The frontend gets the same rules: forms check them before sending, and detail pa
 Example (a bakery order): quantity 1-50, pickup date in the future, `total = quantity * product.price`, the
 product must be available, staff move an order new -> baking -> ready, a customer may only cancel a new one.
 
+### User experience (`ux` toolset)
+
+The UX team's work is data too, designed after the data model and API and checked against them.
+
+| Tool | What it does |
+|---|---|
+| `ux_personas_define` | personas: the app role each signs in with (or `visitor`), goals, frustrations, devices |
+| `ux_screens_define` | screens per task: `list`, `catalogue`, `board`, `calendar`, `dashboard`, `form`, `wizard`, with roles, fields, steps, widgets, a card action and the stories they serve |
+| `ux_journeys_define` | each persona's path through the screens |
+| `ux_design_system_set` | brand and accent colour, font, radius, density, light/dark mode; colours are adjusted until text meets WCAG AA on every background |
+| `ux_review` | errors when a role cannot use a screen (by the API's roles), a form misses a required field or sets a server-set one, a board has no status field, a journey uses a screen its persona may not open; warnings for MUST stories without a screen |
+| `ux_document` | `docs/ux/README.md` (personas, Mermaid journeys, screens, contrast table) and `docs/ux/wireframes.html` with sample data |
+| `ux_audit` | opens every screen in Chromium as a user of a role allowed to see it (the seed adds a `<role>@example.com` demo account per role), runs axe-core (WCAG 2.1 A/AA) and saves `docs/ux/screenshots/<screen>.png`; serious or critical findings fail |
+| `ux_get`, `ux_remove` | read or remove parts of the design |
+
+The frontend packs turn the design into the app: `src/screens.meta.json` and `src/theme.css` are generated,
+every screen gets its route and view, the navigation and each role's home page follow the design, a catalogue
+card's action opens the create form prefilled, and a test renders every screen. Seed data reads like the
+business (`examples` on a field, or realistic values chosen by field name). The design gate
+(design -> implementation) requires personas, screens and a review without errors when the project has a
+frontend.
+
 ## What Phase 3 provides (backend and database)
 
 The backend is **generated from the design records**: the data model and the API design. Routes therefore

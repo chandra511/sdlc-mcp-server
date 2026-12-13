@@ -296,9 +296,10 @@ def build_meta(
             if f["type"] == "password":
                 f["required"] = False
         list_fields = [f for f in detail if f["type"] not in _LIST_SKIP][:6]
+        # the record's name on screens; records without a text name are shown as "#<id>"
         title = next(
             (c["name"] for c in visible if c["type"] in ("string", "email") and not c.get("foreign_key")),
-            next((c["name"] for c in visible if c["type"] == "enum"), "id"),
+            "id",
         )
         ops = {}
         for kind, ep in routes.all():

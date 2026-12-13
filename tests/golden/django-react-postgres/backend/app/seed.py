@@ -28,6 +28,107 @@ from app.models.user import User  # noqa: E402
 
 SEED_PASSWORD = "ChangeMe-Seed-123"  # noqa: S105  # nosec B105 - development seed data only
 
+SAMPLES: dict[str, list[Any]] = {
+    'User.email': [
+        'olivia.martin@example.com',
+        'liam.chen@example.com',
+        'amara.okafor@example.com',
+        'noah.fischer@example.com',
+        'sofia.rossi@example.com',
+        'mateo.garcia@example.com',
+        'priya.sharma@example.com',
+        'lucas.dubois@example.com',
+        'hana.suzuki@example.com',
+        'ethan.walker@example.com',
+        'zara.ahmed@example.com',
+        'jonas.berg@example.com',
+    ],
+    'User.full_name': [
+        'Olivia Martin',
+        'Liam Chen',
+        'Amara Okafor',
+        'Noah Fischer',
+        'Sofia Rossi',
+        'Mateo Garcia',
+        'Priya Sharma',
+        'Lucas Dubois',
+        'Hana Suzuki',
+        'Ethan Walker',
+        'Zara Ahmed',
+        'Jonas Berg',
+    ],
+    'Product.name': [
+        'Sourdough loaf',
+        'Butter croissant',
+        'Cinnamon roll',
+        'Rye bread',
+        'Almond tart',
+        'Baguette',
+        'Lemon drizzle cake',
+        'Focaccia',
+        'Chocolate eclair',
+        'Seeded bagel',
+        'Apple turnover',
+        'Brioche bun',
+    ],
+    'Product.price': [
+        '4.50',
+        '3.20',
+        '2.80',
+        '5.00',
+        '6.75',
+        '2.40',
+        '18.00',
+        '4.10',
+        '3.60',
+        '2.90',
+        '3.30',
+        '1.80',
+    ],
+    'Order.quantity': [
+        2,
+        1,
+        6,
+        3,
+        12,
+        4,
+        2,
+        1,
+        8,
+        5,
+    ],
+    'Order.note': [
+        'Ready for pickup after 9am.',
+        'Please slice the loaf.',
+        'No nuts, please - allergy.',
+        'Gift wrap if possible.',
+        'Customer will call on arrival.',
+        'Extra icing on top.',
+        'Deliver to the side entrance.',
+        'Leave with the front desk.',
+    ],
+    'Tag.label': [
+        'Bread',
+        'Pastries',
+        'Cakes',
+        'Drinks',
+        'Seasonal',
+        'Gluten free',
+        'Savoury',
+        'Gifts',
+    ],
+}
+
+
+def _sample(values: list[Any], n: int, *, unique: bool = False, max_len: int | None = None) -> Any:
+    """The n-th realistic value, numbered once the list runs out when the field must be unique."""
+    value = values[(n - 1) % len(values)]
+    if unique and n > len(values):
+        stem, _, domain = str(value).partition("@")
+        suffix = str((n - 1) // len(values) + 1)
+        value = f"{stem}{suffix}@{domain}" if domain else f"{value} {suffix}"
+    return value[:max_len] if max_len and isinstance(value, str) else value
+
 
 def seed(count: int) -> dict[str, int]:
     created: dict[str, int] = {}
@@ -36,21 +137,25 @@ def seed(count: int) -> dict[str, int]:
     obj: Any
     with transaction.atomic():
         pools['User'] = []
-        for n in range(1, count + 1):
+        demo_roles = ['customer', 'staff']  # one demo account per role: <role>@example.com
+        for n in range(1, count + 1 + len(demo_roles)):
             data = {}
-            data['email'] = f"email{n}@example.com"
+            data['email'] = _sample(SAMPLES['User.email'], n, unique=True, max_len=320)
             data['password_hash'] = hash_password(SEED_PASSWORD)
-            data['full_name'] = f"full_name-{n}"[:120]
+            data['full_name'] = _sample(SAMPLES['User.full_name'], n, max_len=120)
             data['role'] = 'customer'
             data['is_active'] = True
+            if n > count:
+                data['email'] = f'{demo_roles[n - count - 1]}@example.com'
+                data['role'] = demo_roles[n - count - 1]
             obj = User.objects.create(**data)
             pools['User'].append(obj)
         created['User'] = count
         pools['Product'] = []
         for n in range(1, count + 1):
             data = {}
-            data['name'] = f"name-{n}"[:120]
-            data['price'] = Decimal("12.50")
+            data['name'] = _sample(SAMPLES['Product.name'], n, unique=True, max_len=120)
+            data['price'] = Decimal(_sample(SAMPLES['Product.price'], n))
             obj = Product.objects.create(**data)
             pools['Product'].append(obj)
         created['Product'] = count
@@ -58,8 +163,8 @@ def seed(count: int) -> dict[str, int]:
         for n in range(1, count + 1):
             data = {}
             data['status'] = 'new'
-            data['quantity'] = n
-            data['note'] = f"note text {n}"
+            data['quantity'] = _sample(SAMPLES['Order.quantity'], n)
+            data['note'] = _sample(SAMPLES['Order.note'], n)
             parents = pools['User']
             data['customer_id'] = parents[(n - 1) % len(parents)].pk if parents else None
             parents = pools['Product']
@@ -70,7 +175,7 @@ def seed(count: int) -> dict[str, int]:
         pools['Tag'] = []
         for n in range(1, count + 1):
             data = {}
-            data['label'] = f"label-{n}"[:40]
+            data['label'] = _sample(SAMPLES['Tag.label'], n, max_len=40)
             obj = Tag.objects.create(**data)
             pools['Tag'].append(obj)
         created['Tag'] = count
@@ -86,6 +191,7 @@ def main() -> None:
         raise SystemExit('refusing to seed outside dev/test (pass --force if you really mean it)')
     print(seed(args.count))
     print(f'Seeded users can log in with password: {SEED_PASSWORD}')
+    print('Demo accounts: customer@example.com, staff@example.com')
 
 
 if __name__ == '__main__':

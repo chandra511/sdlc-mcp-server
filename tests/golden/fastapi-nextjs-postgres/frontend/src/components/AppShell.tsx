@@ -5,8 +5,7 @@ import type { ReactNode } from "react";
 
 import { APP_NAME } from "../app.config";
 import { useAuth } from "../auth/AuthContext";
-import { ENTITIES } from "../entities";
-import { canDo } from "../meta";
+import { navItems } from "../screens";
 
 export function AppShell({ children }: { children: ReactNode }) {
   const { enabled, user, logout } = useAuth();
@@ -23,9 +22,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           {APP_NAME}
         </Link>
         <nav aria-label="Main">
-          {ENTITIES.filter((e) => e.api.list && canDo(e, "list", user)).map((e) => (
-            <Link key={e.name} href={e.route} className={active(e.route) ? "active" : undefined} aria-current={active(e.route) ? "page" : undefined}>
-              {e.plural}
+          {navItems(user).map((item) => (
+            <Link key={item.route} href={item.route} className={active(item.route) ? "active" : undefined} aria-current={active(item.route) ? "page" : undefined}>
+              {item.label}
             </Link>
           ))}
         </nav>

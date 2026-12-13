@@ -17,7 +17,7 @@ from sdlc_forge.core.processes import ProcessManager
 from sdlc_forge.core.runner import Runner
 from sdlc_forge.core.workspace import Workspace
 from sdlc_forge.db.models import ApiEndpoint, DataEntity, Project
-from sdlc_forge.services import api, packs
+from sdlc_forge.services import api, packs, ux
 from sdlc_forge.services import backend as be
 from sdlc_forge.services.packs.frontend_base import FRONTEND as FRONTEND_DIR
 
@@ -74,6 +74,8 @@ def _generated(s: Session, project: Project) -> tuple[list[GenFile], dict[str, A
         endpoints=endpoints,
         auth=auth,
         default_role=default_role,
+        screens=ux.screens_meta(s, project),
+        theme_css=ux.theme_css(ux.get(s, project)["theme"]),
     )
     return pack(project).design_files(design)
 
@@ -207,11 +209,58 @@ async def e2e(
         steps.append({"step": "playwright install chromium", **be._brief(res)})
         if not res.ok:
             return {"ok": False, "steps": steps}
-    res = await runner.run(["npx", "playwright", "test"], cwd=frontend_dir(workspace, project), timeout=1200)
+    res = await runner.run(
+        ["npx", "playwright", "test", "e2e/app.spec.ts"], cwd=frontend_dir(workspace, project), timeout=1200
+    )
     out: dict[str, Any] = {"ok": res.ok, "steps": steps, **be._brief(res)}
     junit = frontend_dir(workspace, project) / "test-results" / "e2e-junit.xml"
     if junit.is_file():
         out["results"] = be.parse_junit(junit)
+    return out
+
+
+async def ux_audit(
+    workspace: Workspace, runner: Runner, project: Project, *, install_browser: bool
+) -> dict[str, Any]:
+    """Run e2e/screens.spec.ts: every designed screen checked with axe-core (WCAG 2.1 AA) and screenshotted
+    to docs/ux/screenshots/, signed in with the seeded demo account of a role that may use it."""
+    import json
+
+    _require_modules(workspace, project)
+    be.require_runtime(workspace, project)
+    fdir = frontend_dir(workspace, project)
+    if not (fdir / "e2e" / "screens.spec.ts").is_file():
+        raise SDLCError("the frontend has no e2e/screens.spec.ts yet: run frontend_generate first")
+    if not (fdir / "node_modules" / "@axe-core" / "playwright").is_dir():
+        raise SDLCError("@axe-core/playwright is not installed: run frontend_install")
+    steps = []
+    if install_browser:
+        res = await runner.run(["npx", "playwright", "install", "chromium"], cwd=fdir, timeout=1800)
+        steps.append({"step": "playwright install chromium", **be._brief(res)})
+        if not res.ok:
+            return {"ok": False, "steps": steps}
+    report_file = fdir / "test-results" / "ux-audit.json"
+    report_file.unlink(missing_ok=True)
+    res = await runner.run(["npx", "playwright", "test", "e2e/screens.spec.ts"], cwd=fdir, timeout=1200)
+    screens = json.loads(report_file.read_text(encoding="utf-8"))["screens"] if report_file.is_file() else []
+    for item in screens:
+        item["blocking"] = [v for v in item["violations"] if v.get("impact") in ("serious", "critical")]
+    out: dict[str, Any] = {
+        "ok": res.ok,
+        "steps": steps,
+        "screens": screens,
+        "audited": len(screens),
+        "blocking": sum(len(i["blocking"]) for i in screens),
+        "screenshots": workspace.relative(workspace.project_path(project.slug, "docs/ux/screenshots")),
+        **be._brief(res),
+    }
+    text = res.stdout + res.stderr
+    if "Executable doesn't exist" in text or "playwright install" in text:
+        out["hint"] = "Playwright's browser is missing: run ux_audit with install_browser=true"
+    elif "no such table" in text:
+        out["hint"] = "the database has no tables: create a migration first (db_migration_create)"
+    elif not screens and not res.ok:
+        out["hint"] = "no screen was audited; see output_tail"
     return out
 
 
