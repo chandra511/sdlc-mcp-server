@@ -522,6 +522,9 @@ its tools; the server validates, enforces, generates and tracks coverage. It nev
   `ux-designed` rule on the design gate.)*
 - **B. Requirements to design.** A design proposal format (entities, rules, endpoints, roles, screens linked to
   stories), `design_apply`, and a traceability gate: no must-have story without endpoint, screen and test.
+  *(Built 2026-12-13: `design_proposal_format`, `design_apply` (whole-proposal checks, stored only without
+  errors), endpoints linked to story keys, `traceability_stories` and the `stories-designed` design gate rule;
+  the test part of the gate comes with D.)*
 - **D. Acceptance tests from criteria.** Given/When/Then to real API and Playwright tests, required by the
   release gate.
 - **E. Delivery flow.** Team-by-team stages (analyst, architect, UX, backend, frontend, QA, DevOps, release)

@@ -143,7 +143,9 @@ Then:
 4. Record each significant decision with `adr_create` (use the `write_adr` prompt): architecture style,
    language/framework, database, authentication approach, hosting/deployment.
 5. Check the picture with `architecture_diagram` (context and container) and show it to the user.
-6. Continue with `design_data_model`, then `design_api`, then `design_ux`, then `design_review`.
+6. Continue with `design_data_model`, then `design_api`, then `design_ux`, then `design_review`. Or, for a
+   new project, write all three as one proposal (`design_proposal_format`), link every endpoint and screen
+   to its stories, check it with `design_apply` (dry_run) and store it once it has no errors.
 {_CONFIRM_RULE}
 """
 

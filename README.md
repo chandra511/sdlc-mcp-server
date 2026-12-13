@@ -81,6 +81,19 @@ The frontend gets the same rules: forms check them before sending, and detail pa
 Example (a bakery order): quantity 1-50, pickup date in the future, `total = quantity * product.price`, the
 product must be available, staff move an order new -> baking -> ready, a customer may only cancel a new one.
 
+### From requirements to design (design proposals and story traceability)
+
+The agent turns the requirements and stories into one design proposal (`design_proposal_format` gives the
+format and an example): entities with their rules, CRUD and custom endpoints, personas, screens, journeys and
+the theme, where every endpoint and screen names the stories it serves. `design_apply` checks the whole
+proposal at once (data model validation, API lint, UX review, unknown story keys, and coverage: every MUST
+story needs an endpoint, and a screen when there is a frontend). Nothing is stored while there are errors;
+`dry_run=false` stores it and writes `docs/api/openapi.yaml` and `docs/ux`.
+
+`traceability_stories` lists, per story, the endpoints, screens and tests that serve it (a test counts when a
+test file names the story key and is not only skipped stubs) and writes `docs/traceability-stories.md`. The
+design gate has a `stories-designed` rule built on it.
+
 ### User experience (`ux` toolset)
 
 The UX team's work is data too, designed after the data model and API and checked against them.

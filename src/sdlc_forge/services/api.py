@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from sdlc_forge.core.errors import SDLCError
 from sdlc_forge.core.workspace import Workspace
-from sdlc_forge.db.models import ApiEndpoint, Component, DataEntity, Project, Requirement
+from sdlc_forge.db.models import ApiEndpoint, Component, DataEntity, Project, Requirement, UserStory
 from sdlc_forge.services import datamodel
 from sdlc_forge.services.common import NotFoundError, get_by_key, to_dict
 
@@ -72,7 +72,8 @@ def upsert_endpoints(
             raise SDLCError(f"{method} {path} is listed twice")
         seen.add(key)
         for k in spec.get("requirement_keys") or []:
-            get_by_key(s, Requirement, project, k)
+            # requirement keys (REQ-001) or story keys (STORY-001): both trace an endpoint to the backlog
+            get_by_key(s, UserStory if str(k).upper().startswith("STORY-") else Requirement, project, k)
         ep = existing.get(key)
         if ep is None:
             ep = ApiEndpoint(project_id=project.id, method=method, path=path)

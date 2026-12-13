@@ -177,6 +177,19 @@ def register(app: App) -> None:
                 include_content=include_content,
             )
 
+    @ts.tool("requirements", title="Story traceability")
+    def traceability_stories(project: str, write_file: bool = True) -> dict[str, Any]:
+        """Story -> endpoints, screens and tests, with gaps: MUST stories without an endpoint, a screen (when
+        there is a frontend) or a test that names the story key (skipped stubs do not count). write_file
+        writes docs/traceability-stories.md."""
+        from sdlc_forge.services import proposal
+
+        with app.db.session() as s:
+            p = get_project(s, project)
+            return (proposal.document if write_file else lambda s, w, p: proposal.coverage(s, w, p))(
+                s, app.workspace, p
+            )
+
     @ts.tool("requirements", title="Traceability matrix", idempotent=True)
     def traceability_matrix(project: str, write_file: bool = False) -> dict[str, Any]:
         """Requirement -> stories -> tasks (-> tests -> releases in later phases), with coverage and gaps:

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, Field
 
 from sdlc_forge.services import api, architecture, datamodel, design_review
+from sdlc_forge.services import proposal as proposals
 from sdlc_forge.services.common import get_project
 
 if TYPE_CHECKING:
@@ -199,6 +200,22 @@ def register(app: App) -> None:
     ts = app.toolsets
 
     # ---- ADRs ----------------------------------------------------------------
+    @ts.tool("architecture", title="Design proposal format", read_only=True)
+    def design_proposal_format() -> dict[str, Any]:
+        """The format of a design proposal for design_apply: data model, CRUD and custom endpoints, personas,
+        screens, journeys and theme in one document, each endpoint and screen linked to the stories it
+        serves. Includes a worked example."""
+        return proposals.schema()
+
+    @ts.tool("architecture", title="Check and apply a design proposal")
+    def design_apply(project: str, proposal: dict[str, Any], dry_run: bool = True) -> dict[str, Any]:
+        """Check a whole design proposal (see design_proposal_format) derived from the requirements and
+        stories: the data model's rules, the API lint, the UX review and story coverage (every MUST story
+        needs an endpoint, and a screen when there is a frontend). Nothing is stored while there are errors;
+        with dry_run=false and no errors it is stored and docs/api/openapi.yaml and docs/ux are written."""
+        with app.db.session() as s:
+            return proposals.apply(s, app.workspace, get_project(s, project), proposal, dry_run=dry_run)
+
     @ts.tool("architecture", title="Record an architecture decision")
     def adr_create(
         project: str,

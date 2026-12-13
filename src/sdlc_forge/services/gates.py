@@ -165,6 +165,14 @@ def _nfrs_addressed(s: Session, p: Project) -> tuple[bool, Any]:
     return not missing, {"must_nfrs_without_design_measures": missing}
 
 
+def _stories_designed(s: Session, p: Project) -> tuple[bool, Any]:
+    from sdlc_forge.services import proposal
+
+    cov = proposal.coverage(s, None, p)
+    gaps = [g for g in cov["gaps"] if g["blocking_design"]]
+    return not gaps, {**cov["summary"], "gaps": gaps[:20]}
+
+
 def _ux_designed(s: Session, p: Project) -> tuple[bool, Any]:
     from sdlc_forge.services import ux
 
@@ -227,6 +235,11 @@ GATES: dict[tuple[str, str], list[Rule]] = {
             _threat_model,
         ),
         Rule("nfrs-addressed", "Every MUST non-functional requirement has design measures", _nfrs_addressed),
+        Rule(
+            "stories-designed",
+            "Every MUST story is served by an endpoint, and by a screen when the project has a frontend",
+            _stories_designed,
+        ),
         Rule(
             "ux-designed",
             "Personas and screens are designed and ux_review reports no errors (projects with a frontend)",
