@@ -536,3 +536,14 @@ its tools; the server validates, enforces, generates and tracks coverage. It nev
   confirmation, the `stages-signed-off` rule on every lifecycle gate once the flow is started, the
   accessibility audit recorded as evidence, and the `deliver_project` prompt.)*
 - **F. Proof run.** A sample app from written requirements through CI, staging, release and handover.
+  *(Done 2026-12-13: a clinic booking app (4 stories, 7 requirements, 4 entities with a booking workflow,
+  3 personas, 6 screens) driven through the MCP interface only: 68 tool calls from analysis to handover.
+  Backend tests, 37 frontend tests, lint, type checks, build, an accessibility audit of 6 screens (0
+  violations), 5/5 acceptance scenarios, the e2e test, dependency/SAST/secret scans, CI generation, images,
+  a staging deploy with a 6/6 smoke test, a release candidate, notes, UAT checklist and handover package all
+  passed. What is left open is only what people decide: requirement approval, ADR acceptance, threat
+  triage, stage sign-offs, UAT and release approval. Fixes it led to: unknown options in design specs are
+  errors (strict models, also inside `design_apply`); field names that shadow types (`date`) are refused
+  with a suggested name; proposal CRUD adds workflow transitions like `api_crud_design`; the e2e test picks
+  dates on the side a date rule allows; long generated lines are wrapped; a failed one-shot service such as
+  `migrate` is diagnosed from its own logs.)*

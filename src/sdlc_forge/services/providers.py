@@ -22,6 +22,7 @@ Azure Container Apps and Google Cloud Run through their official CLIs (see servi
 
 from __future__ import annotations
 
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -179,11 +180,16 @@ class ComposeProvider(Provider):
         await self._render(version)
         res = await self.compose("up", "-d", "--no-build", "--remove-orphans")
         if not res.ok:
-            return {
+            out = {
                 "healthy": False,
                 "reason": "docker compose up failed",
                 "output_tail": (res.stdout + res.stderr).strip().splitlines()[-15:],
             }
+            failed = re.findall(r'service "([\w-]+)" didn\'t complete successfully', res.stdout + res.stderr)
+            if failed:
+                logs = await self.compose("logs", "--no-color", "--tail", "20", failed[-1])
+                out["service_logs"] = {failed[-1]: (logs.stdout + logs.stderr).strip().splitlines()[-20:]}
+            return out
         return await envs.wait_healthy(self.runner, self.workspace, self.project, self.env.name)
 
     async def finalize(self, version: str) -> dict[str, Any]:

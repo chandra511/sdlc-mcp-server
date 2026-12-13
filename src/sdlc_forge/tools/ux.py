@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from sdlc_forge.services import ux
 from sdlc_forge.services.common import get_project
+from sdlc_forge.tools.architecture import StrictModel
 
 if TYPE_CHECKING:
     from sdlc_forge.app import App
@@ -15,7 +16,7 @@ if TYPE_CHECKING:
 ScreenType = Literal["list", "catalogue", "board", "calendar", "dashboard", "form", "wizard"]
 
 
-class PersonaSpec(BaseModel):
+class PersonaSpec(StrictModel):
     name: str = Field(description="snake_case id, e.g. 'busy_parent'")
     title: str = Field("", description="display name, e.g. 'Maya, busy parent'")
     role: str = Field(
@@ -27,19 +28,19 @@ class PersonaSpec(BaseModel):
     devices: list[Literal["desktop", "mobile", "tablet"]] = Field(default=["desktop"])
 
 
-class WidgetSpec(BaseModel):
+class WidgetSpec(StrictModel):
     title: str = ""
     entity: str = Field("", description="defaults to the screen's entity")
     kind: Literal["count", "sum", "by_state"] = "count"
     field: str | None = Field(None, description="number field for sum; enum field for by_state")
 
 
-class StepSpec(BaseModel):
+class StepSpec(StrictModel):
     title: str = ""
     fields: list[str] = Field(description="form fields on this step, in order")
 
 
-class ActionSpec(BaseModel):
+class ActionSpec(StrictModel):
     label: str = Field("", description="button text, e.g. 'Order this'")
     entity: str = Field(description="entity whose create form the button opens, e.g. 'Order'")
     relation: str | None = Field(
@@ -47,7 +48,7 @@ class ActionSpec(BaseModel):
     )
 
 
-class ScreenSpec(BaseModel):
+class ScreenSpec(StrictModel):
     name: str = Field(description="snake_case id, e.g. 'kitchen_board'")
     title: str = ""
     type: ScreenType = Field(
@@ -72,12 +73,12 @@ class ScreenSpec(BaseModel):
     action: ActionSpec | None = Field(None, description="catalogue: call to action on each card")
 
 
-class JourneyStepSpec(BaseModel):
+class JourneyStepSpec(StrictModel):
     screen: str = Field(description="screen name, or login / register / home / detail")
     action: str = Field("", description="what the persona does there, e.g. 'picks a loaf'")
 
 
-class JourneySpec(BaseModel):
+class JourneySpec(StrictModel):
     name: str = Field(description="snake_case id, e.g. 'order_for_pickup'")
     title: str = ""
     persona: str

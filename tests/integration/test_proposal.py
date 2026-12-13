@@ -142,3 +142,28 @@ async def test_endpoint_links_must_name_real_stories(app: App) -> None:
         assert "unknown proposal parts" in await fails(
             c, "design_apply", project=slug, proposal={"bogus": []}
         )
+
+
+async def test_mistakes_in_a_proposal_are_reported_not_ignored(app: App) -> None:
+    async with Client(app.server) as c:
+        slug, keys = await _project(c)
+        # an option that does not exist ("required" instead of nullable) is an error, not silently dropped
+        typo = {"name": "Note", "fields": [{"name": "body", "type": "text", "required": True}]}
+        msg = await fails(c, "design_apply", project=slug, proposal={"entities": [typo]})
+        assert "entities[Note].fields.0.required: Extra inputs are not permitted" in msg
+        assert "Extra inputs" in await fails(c, "data_model_define", project=slug, entities=[typo])
+        assert "screens[menu].colour" in await fails(
+            c,
+            "design_apply",
+            project=slug,
+            proposal={"screens": [{"name": "menu", "type": "list", "colour": 1}]},
+        )
+        # a field named like a type would break the generated models
+        shadow = {"name": "Visit", "fields": [{"name": "date", "type": "date"}]}
+        out = await call(c, "design_apply", project=slug, proposal={"entities": [shadow]})
+        assert any(i["rule"] == "reserved-name" and "visit_date" in i["message"] for i in out["issues"])
+        # CRUD in a proposal adds the workflow's transition endpoints, like api_crud_design
+        out = await call(c, "design_apply", project=slug, proposal=_proposal(keys), dry_run=False)
+        assert out["applied"]
+        paths = {f"{e['method']} {e['path']}" for e in await call(c, "api_list", project=slug)}
+        assert any("/transitions/" in p for p in paths), paths

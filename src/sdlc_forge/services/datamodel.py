@@ -39,6 +39,24 @@ ID_TYPES = ("integer", "uuid")
 _ENTITY_RE = re.compile(r"^[A-Z][A-Za-z0-9]{0,62}$")
 _SNAKE_RE = re.compile(r"^[a-z][a-z0-9_]{0,62}$")
 RESERVED_FIELDS = {"metadata", "registry", "query", "session", "type_annotation_map", "__tablename__"}
+# Names of types the generated models annotate with: a field with one of these names would shadow the type
+# inside its own class (e.g. `date: date | None`), which breaks the generated code.
+TYPE_NAMES = {
+    "date",
+    "datetime",
+    "time",
+    "timedelta",
+    "uuid",
+    "decimal",
+    "str",
+    "int",
+    "float",
+    "bool",
+    "list",
+    "dict",
+    "any",
+    "json",
+}
 
 # JSON-schema / OpenAPI mapping of logical types.
 OPENAPI_TYPES: dict[str, dict[str, Any]] = {
@@ -337,6 +355,10 @@ def _issue(sev: str, rule: str, entity: str | None, msg: str) -> dict[str, Any]:
     return {"severity": sev, "rule": rule, "entity": entity, "message": msg}
 
 
+def datamodel_hint(entity: str, name: str) -> str:
+    return f"{snake(entity)}_{name}"
+
+
 def validate(s: Session, project: Project) -> dict[str, Any]:
     ents = _entities(s, project)
     by_name = {e.name: e for e in ents}
@@ -368,6 +390,16 @@ def validate(s: Session, project: Project) -> dict[str, Any]:
                 issues.append(_issue("error", "bad-field-name", e.name, f"field {n!r} must be snake_case"))
             if keyword.iskeyword(n) or n in RESERVED_FIELDS:
                 issues.append(_issue("error", "reserved-name", e.name, f"field {n!r} is a reserved name"))
+            elif n in TYPE_NAMES:
+                issues.append(
+                    _issue(
+                        "error",
+                        "reserved-name",
+                        e.name,
+                        f"field {n!r} is the name of a type in the generated code; "
+                        f"name it after what it means, e.g. '{datamodel_hint(e.name, n)}'",
+                    )
+                )
             if n in implicit:
                 issues.append(
                     _issue(

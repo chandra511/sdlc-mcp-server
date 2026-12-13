@@ -8,7 +8,7 @@ import { expect, test, type Page } from "@playwright/test";
 const meta = JSON.parse(readFileSync("src/entities.meta.json", "utf-8"));
 const config = JSON.parse(readFileSync("src/app.config.json", "utf-8"));
 
-interface Field { name: string; label: string; type: string; required: boolean; maxLength?: number; enumValues?: string[]; reference?: { entity: string; currentUser?: boolean } }
+interface Field { name: string; label: string; type: string; required: boolean; maxLength?: number; enumValues?: string[]; dateRule?: string; reference?: { entity: string; currentUser?: boolean } }
 interface Op { auth: boolean; roles: string[] }
 interface Meta { name: string; label: string; plural: string; route: string; createFields: Field[]; ops: Record<string, Op | undefined> }
 
@@ -17,13 +17,20 @@ const ROLE = config.defaultRole as string | null;
 const allowed = (op?: Op) => Boolean(op) && (op!.roles.length === 0 || (ROLE !== null && op!.roles.includes(ROLE)));
 const stamp = Date.now() % 100000;
 
+// Dates relative to today, on the side the field's date rule allows.
+function day(f: Field): string {
+  const d = new Date();
+  d.setDate(d.getDate() + (f.dateRule === "past" || f.dateRule === "today_or_past" ? -7 : 7));
+  return d.toISOString().slice(0, 10);
+}
+
 function value(f: Field): string {
   switch (f.type) {
     case "integer": case "bigint": return "3";
     case "float": return "2.5";
     case "decimal": return "9.99";
-    case "date": return "<date>";
-    case "datetime": return "2026-02-01T10:00";
+    case "date": return day(f);
+    case "datetime": return `${day(f)}T10:00`;
     case "time": return "10:00";
     case "email": return `e2e${stamp}@example.com`;
     case "url": return "https://example.com";

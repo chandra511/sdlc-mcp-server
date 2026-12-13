@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
 
+from sdlc_forge.core.errors import SDLCError
 from sdlc_forge.services import api, architecture, datamodel, design_review
 from sdlc_forge.services import proposal as proposals
 from sdlc_forge.services.common import get_project
@@ -45,6 +46,12 @@ ComponentKind = Literal[
 HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
 
 
+class StrictModel(BaseModel):
+    """Unknown keys are errors, so a misspelt option (e.g. "required" for "nullable") is never ignored."""
+
+    model_config = {"extra": "forbid"}
+
+
 class Alternative(BaseModel):
     name: str
     summary: str = ""
@@ -58,7 +65,7 @@ class Relation(BaseModel):
     protocol: str = Field("", description="e.g. 'HTTPS/JSON', 'SQL/TLS', 'AMQP'")
 
 
-class FieldSpec(BaseModel):
+class FieldSpec(StrictModel):
     name: str = Field(description="snake_case column name")
     type: FieldType = "string"
     nullable: bool = False
@@ -96,7 +103,7 @@ class FieldSpec(BaseModel):
     )
 
 
-class TransitionSpec(BaseModel):
+class TransitionSpec(StrictModel):
     name: str = Field(
         description="snake_case action, e.g. 'start_baking'; becomes POST .../transitions/<name>"
     )
@@ -107,16 +114,16 @@ class TransitionSpec(BaseModel):
     )
     label: str = Field("", description="button text, e.g. 'Start baking'")
 
-    model_config = {"populate_by_name": True}
+    model_config = {"populate_by_name": True, "extra": "forbid"}
 
 
-class WorkflowSpec(BaseModel):
+class WorkflowSpec(StrictModel):
     field: str = Field("status", description="the enum field holding the state")
     initial: str = Field(description="state of a new record")
     transitions: list[TransitionSpec] = Field(default_factory=list)
 
 
-class ComputedSpec(BaseModel):
+class ComputedSpec(StrictModel):
     field: str = Field(description="number field the server calculates (clients cannot set it)")
     expression: str = Field(
         description="+ - * / and parentheses over number fields and referenced fields, e.g. "
@@ -124,7 +131,7 @@ class ComputedSpec(BaseModel):
     )
 
 
-class CheckSpec(BaseModel):
+class CheckSpec(StrictModel):
     relation: str = Field(description="many_to_one relation, e.g. 'product'")
     field: str = Field(description="field of the referenced record, e.g. 'available'")
     equals: str | int | float | bool = Field(True, description="value it must have")
@@ -132,7 +139,7 @@ class CheckSpec(BaseModel):
     on: list[Literal["create", "update"]] = Field(default=["create", "update"])
 
 
-class RelationSpec(BaseModel):
+class RelationSpec(StrictModel):
     name: str = Field(description="snake_case relation name, e.g. 'owner'; many_to_one adds column owner_id")
     target: str = Field(description="target entity name (PascalCase)")
     kind: Literal["many_to_one", "one_to_many", "one_to_one", "many_to_many"] = "many_to_one"
@@ -142,12 +149,12 @@ class RelationSpec(BaseModel):
     description: str = ""
 
 
-class IndexSpec(BaseModel):
+class IndexSpec(StrictModel):
     columns: list[str]
     unique: bool = False
 
 
-class EntitySpec(BaseModel):
+class EntitySpec(StrictModel):
     name: str = Field(description="PascalCase entity name, e.g. 'Task'")
     description: str = ""
     table_name: str | None = Field(None, description="defaults to the snake_case plural, e.g. 'tasks'")
@@ -173,7 +180,7 @@ class QueryParam(BaseModel):
     description: str = ""
 
 
-class EndpointSpec(BaseModel):
+class EndpointSpec(StrictModel):
     method: HttpMethod
     path: str = Field(description="e.g. /api/v1/tasks/{task_id}")
     summary: str = ""
@@ -196,6 +203,76 @@ class EndpointSpec(BaseModel):
     requirement_keys: list[str] = Field(default_factory=list)
 
 
+class CrudSpec(StrictModel):
+    entity: str
+    operations: list[Literal["list", "create", "get", "update", "delete", "transitions"]] | None = None
+    auth_required: bool = True
+    roles: list[str] | None = None
+    base_path: str | None = None
+    component: str | None = None
+    requirement_keys: list[str] = Field(default_factory=list)
+    stories: list[str] = Field(default_factory=list)
+
+
+class ThemeSpec(StrictModel):
+    brand: str | None = None
+    accent: str | None = None
+    font: str | None = None
+    radius: str | None = None
+    density: str | None = None
+    mode: str | None = None
+
+
+def check_proposal(doc: dict[str, Any]) -> dict[str, Any]:
+    """Validate each part of a design proposal with the same models as the single-purpose tools, so a
+    misspelt or unknown option is an error rather than silently dropped."""
+    from pydantic import ValidationError
+
+    from sdlc_forge.tools import ux as ux_tools
+
+    class ProposalEndpoint(EndpointSpec):
+        stories: list[str] = Field(default_factory=list)
+
+    models: dict[str, Any] = {
+        "entities": EntitySpec,
+        "crud": CrudSpec,
+        "endpoints": ProposalEndpoint,
+        "personas": ux_tools.PersonaSpec,
+        "screens": ux_tools.ScreenSpec,
+        "journeys": ux_tools.JourneySpec,
+    }
+    out: dict[str, Any] = {}
+    problems: list[str] = []
+    for key, value in doc.items():
+        if key == "replace":
+            out[key] = bool(value)
+        elif key == "theme":
+            try:
+                out[key] = ThemeSpec.model_validate(value or {}).model_dump(exclude_none=True)
+            except ValidationError as exc:
+                problems += [f"theme.{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()]
+        elif key in models:
+            items = []
+            for n, item in enumerate(value or []):
+                try:
+                    items.append(
+                        models[key].model_validate(item).model_dump(by_alias=True, exclude_none=key == "crud")
+                    )
+                except ValidationError as exc:
+                    name = item.get("name") or item.get("entity") or n if isinstance(item, dict) else n
+                    problems += [
+                        f"{key}[{name}].{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors()
+                    ]
+            out[key] = items
+        else:
+            out[key] = value  # reported by the service as an unknown part
+    if problems:
+        raise SDLCError(
+            "the proposal does not match the format (design_proposal_format): " + "; ".join(problems[:25])
+        )
+    return out
+
+
 def register(app: App) -> None:
     ts = app.toolsets
 
@@ -214,7 +291,8 @@ def register(app: App) -> None:
         needs an endpoint, and a screen when there is a frontend). Nothing is stored while there are errors;
         with dry_run=false and no errors it is stored and docs/api/openapi.yaml and docs/ux are written."""
         with app.db.session() as s:
-            return proposals.apply(s, app.workspace, get_project(s, project), proposal, dry_run=dry_run)
+            doc = check_proposal(proposal)
+            return proposals.apply(s, app.workspace, get_project(s, project), doc, dry_run=dry_run)
 
     @ts.tool("architecture", title="Record an architecture decision")
     def adr_create(

@@ -628,7 +628,7 @@ def build_service(ent: DataEntity, by_name: dict[str, DataEntity]) -> str:
         f"    model = {ent.name}",
         f"    soft_delete = {ent.soft_delete}",
         "    foreign_keys = {" + ", ".join(f"{k!r}: {v}" for k, v in fks.items()) + "}",
-        "    required_columns = frozenset({" + ", ".join(repr(r) for r in required) + "})",
+        *_set_lines("required_columns", required),
         f"    has_password = {has_password}",
         "",
         "    def validate_create(self, data: dict[str, Any]) -> None:",
@@ -1957,3 +1957,17 @@ def build_seed(entities: list[DataEntity], by_name: dict[str, DataEntity]) -> st
 def pools_keys(order: list[DataEntity], current: DataEntity) -> set[str]:
     idx = order.index(current)
     return {e.name for e in order[: idx + 1]}
+
+
+def _set_lines(name: str, items: list[str]) -> list[str]:
+    """`    name = frozenset({...})`, one item per line when it would not fit in 110 columns."""
+    one = f"    {name} = frozenset({{" + ", ".join(repr(r) for r in items) + "})"
+    if len(one) <= 110:
+        return [one]
+    return [
+        f"    {name} = frozenset(",
+        "        {",
+        *(f"            {r!r}," for r in items),
+        "        }",
+        "    )",
+    ]

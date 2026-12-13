@@ -226,7 +226,11 @@ async def deploy(
     reason = health.get("reason") or "smoke test failed"
     log_tail = await provider.logs(None, 40)
     out: dict[str, Any] = {"ok": False, "deployment": dep_dict(dep), "reason": reason, "logs_tail": log_tail}
-    joined = "\n".join(log_tail).lower()
+    # a one-shot service that failed (e.g. migrate) is not in the app logs; its own logs are
+    service_logs = health.get("service_logs") or {}
+    if service_logs:
+        out["service_logs"] = service_logs
+    joined = "\n".join([*log_tail, *(line for lines in service_logs.values() for line in lines)]).lower()
     if "password authentication failed" in joined:
         out["hint"] = (
             "The database volume was initialised with a different POSTGRES_PASSWORD than the one stored "

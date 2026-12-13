@@ -60,7 +60,8 @@ def schema() -> dict[str, Any]:
     return {
         "format": {
             "entities": "data_model_define entities (fields, relations, rules, workflow, computed, checks)",
-            "crud": "api_crud_design calls: entity, operations, auth_required, roles, base_path, stories",
+            "crud": "api_crud_design calls: entity, operations (default all plus workflow transitions), "
+            "auth_required, roles, base_path, stories",
             "endpoints": "api_design endpoints (method, path, summary, roles, ...) plus stories",
             "personas": "ux_personas_define items",
             "screens": "ux_screens_define items; stories = the story keys each screen serves",
@@ -126,7 +127,9 @@ def apply(
                 roles=c.get("roles"),
                 component=c.get("component"),
                 requirement_keys=[*(c.get("requirement_keys") or []), *(c.get("stories") or [])],
-                operations=list(c.get("operations") or ["list", "create", "get", "update", "delete"]),
+                operations=list(
+                    c.get("operations") or ["list", "create", "get", "update", "delete", "transitions"]
+                ),
             )
         for e in proposal.get("endpoints") or []:
             spec = {k: v for k, v in e.items() if k != "stories"}

@@ -81,7 +81,11 @@ class FakeProvider(providers.Provider):
     async def up(self, version: str) -> dict[str, Any]:
         self.calls.append(("up", version))
         if version in self.broken:
-            return {"healthy": False, "reason": "backend stopped", "services": []}
+            out: dict[str, Any] = {"healthy": False, "reason": "backend stopped", "services": []}
+            if version == "0.3.0":  # a one-shot service failed before the app started
+                out["reason"] = "docker compose up failed"
+                out["service_logs"] = {"migrate": ['FATAL:  password authentication failed for user "x"']}
+            return out
         return {
             "healthy": True,
             "services": [{"service": "backend", "state": "running", "health": "healthy"}],
@@ -483,3 +487,29 @@ async def test_backup_names_are_unique_within_a_second(app: App) -> None:
             dest.write_bytes(b"x")
             names.add(dest.name)
         assert len(names) == 3 and all(n.startswith("staging-") and n.endswith(".dump") for n in names)
+
+
+async def test_a_failed_one_shot_service_is_diagnosed(app: App, monkeypatch: pytest.MonkeyPatch) -> None:
+    """migrate failing (e.g. the database volume has an older password) is explained from its own logs."""
+    async with Client(app.server) as c:
+        slug = (await call(c, "project_create", name="Prov Migrate", init_git=False))["slug"]
+    FakeProvider.calls, FakeProvider.broken = [], {"0.3.0"}
+    monkeypatch.setattr(providers, "get", lambda *a: FakeProvider(*a))
+
+    async def fake_images(s: Any, w: Any, r: Any, p: Any, v: str, **_: Any) -> dict[str, Any]:
+        return {
+            "backend": {"image": f"local/x:{v}", "image_id": f"sha256:{v}", "build_id": "b", "built": False}
+        }
+
+    async def docker_ok(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(dp, "ensure_images", fake_images)
+    monkeypatch.setattr(dp.containers, "_docker_ready", docker_ok)
+    with app.db.session() as s:
+        p = get_project(s, slug)
+        out = await dp.deploy(
+            s, app.vault, app.workspace, app.runner, app.procs, p, env_name="staging", version="0.3.0"
+        )
+        assert not out["ok"] and out["service_logs"]["migrate"]
+        assert "remove_volumes" in out["hint"]
