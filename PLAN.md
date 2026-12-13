@@ -389,8 +389,8 @@ Definition of Ready and Definition of Done for stories are also checked by `stor
 
 ```toml
 [server]
-workspace_root = "D:/My_reaL_PROJECTS/workspace"
-database_url   = "sqlite:///D:/My_reaL_PROJECTS/workspace/.sdlc/state.db"
+workspace_root = "~/sdlc-forge-workspace"
+database_url   = "sqlite:///<workspace_root>/.sdlc/state.db"   # the default
 transport      = "stdio"          # or "http"
 http_host      = "127.0.0.1"
 http_port      = 8765
@@ -415,7 +415,7 @@ Per-project `sdlc.yaml` (committed in the generated repo) holds the stack, envs,
 Client registration (any MCP client that starts servers over stdio):
 
 ```powershell
-<mcp-client> add sdlc-forge -- python -m sdlc_forge serve --config D:/My_reaL_PROJECTS/sdlc-mcp-server/sdlc-forge.toml
+<mcp-client> add sdlc-forge -- python -m sdlc_forge serve --config <repo>/sdlc-forge.toml
 ```
 
 ---
@@ -503,7 +503,7 @@ Each phase ends with a demo-able result and its own tests. Estimates assume one 
 3. **Primary VCS/CI host:** GitHub (Actions + `gh`) vs GitLab vs Azure DevOps, or none (local pipeline only) for v1.
 4. **Deployment targets in v1:** Docker Compose local staging/prod (recommended baseline) plus which, if any, cloud or Kubernetes target.
 5. **Issue tracking:** internal tracker only (recommended for v1) vs syncing to Jira or GitHub Issues.
-6. **Where it lives:** `D:\My_reaL_PROJECTS\sdlc-mcp-server` for the server and `D:\My_reaL_PROJECTS\workspace` for generated projects.
+6. **Where it lives:** the server in its own repository, generated projects in a separate workspace folder.
 
 ## Requirements-driven delivery (roadmap agreed 2026-12-12)
 

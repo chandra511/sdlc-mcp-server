@@ -4,13 +4,16 @@ An MCP server that runs the software delivery lifecycle (requirements, design, b
 database, testing, security, CI/CD, environments, deployment, release and handover) as tools an AI
 client can call. See [PLAN.md](PLAN.md) for the full design and roadmap.
 
-**Status: Phases 0-9 done** (238 tools across 22 toolsets, loadable by stage with the `@plan`, `@build`,
-`@operate` and `@all` profiles): a project can go from inception to the maintenance phase with every gate
-checked against recorded evidence. The git remote, issue tracker, CI and image registry can be a self-hosted
-Gitea (verified live). Deploy providers: compose, ssh-vm, k8s, knative,
-aws-ecs, azure-aca and gcp-cloudrun (the cloud ones verified against stubbed CLIs). Backends come from stack
-packs: FastAPI (default), Django + DRF, or Express + TypeScript; frontends from frontend packs: React + Vite
-(default) or Next.js ([docs/stack-packs.md](docs/stack-packs.md)).
+**Status: complete.** Phases 0-9 of the original plan and the requirements-driven phases A-F are built
+(266 tools across 23 toolsets, loadable by stage with the `@plan`, `@build`, `@operate` and `@all` profiles).
+The server contains no LLM: an AI agent drives it, and the server validates, generates, runs, records
+evidence and enforces gates. A project can go from written requirements (stories with acceptance criteria)
+through a checked design, UX, generated backend and frontend, acceptance tests, CI, staging, release and
+handover, with each team stage signed off by a person. The git remote, issue tracker, CI and image registry
+can be a self-hosted Gitea. Deploy providers: compose, ssh-vm, k8s, knative, aws-ecs, azure-aca and
+gcp-cloudrun (the cloud ones verified against stubbed CLIs). Backends come from stack packs: FastAPI
+(default), Django + DRF, or Express + TypeScript; frontends from frontend packs: React + Vite (default) or
+Next.js ([docs/stack-packs.md](docs/stack-packs.md)).
 
 ## What Phase 0 provides (foundation)
 
@@ -1027,7 +1030,8 @@ Every prompt leaves approvals, gate overrides and production changes to the user
 ## Setup
 
 ```powershell
-cd D:\My_reaL_PROJECTS\sdlc-mcp-server
+git clone <repository-url> sdlc-mcp-server
+cd sdlc-mcp-server
 python -m venv .venv
 .venv\Scripts\python -m pip install -e ".[dev]"
 .venv\Scripts\sdlc-forge doctor --config sdlc-forge.toml
@@ -1036,7 +1040,7 @@ python -m venv .venv
 ### Register with an MCP client (stdio)
 
 ```powershell
-<mcp-client> add sdlc-forge -- D:\My_reaL_PROJECTS\sdlc-mcp-server\.venv\Scripts\sdlc-forge.exe serve --config D:\My_reaL_PROJECTS\sdlc-mcp-server\sdlc-forge.toml
+<mcp-client> add sdlc-forge -- <repo>\.venv\Scripts\sdlc-forge.exe serve --config <repo>\sdlc-forge.toml
 ```
 
 ### JSON client configuration
@@ -1045,7 +1049,7 @@ python -m venv .venv
 {
   "mcpServers": {
     "sdlc-forge": {
-      "command": "D:\\My_reaL_PROJECTS\\sdlc-mcp-server\\.venv\\Scripts\\sdlc-forge.exe",
+      "command": "<repo>\\.venv\\Scripts\\sdlc-forge.exe",
       "args": ["serve", "--config", "C:\\Users\\<you>\\.sdlc-forge\\sdlc-forge.toml"]
     }
   }

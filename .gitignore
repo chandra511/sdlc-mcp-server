@@ -10,3 +10,22 @@ build/
 workspace/
 .env
 .env.*
+!.env.example
+
+# local state, logs and artifacts that must never be committed
+.sdlc/
+node_modules/
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.log
+*.pem
+*.key
+.coverage
+coverage.xml
+htmlcov/
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

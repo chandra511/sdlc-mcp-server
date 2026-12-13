@@ -2,7 +2,7 @@
 # SDLC_<KEY> for [server] keys, SDLC_<SECTION>__<KEY> for others (e.g. SDLC_POLICY__COVERAGE_MIN=90).
 
 [server]
-workspace_root = "D:/My_reaL_PROJECTS/workspace"
+workspace_root = "workspace"     # relative to the directory the server starts in; ~ is expanded
 # database_url = "postgresql+psycopg://user@localhost/sdlc"   # default: SQLite in <workspace>/.sdlc/state.db
 transport = "stdio"              # or "streamable-http"
 http_host = "127.0.0.1"
