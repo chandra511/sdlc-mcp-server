@@ -110,9 +110,10 @@ loginctl enable-linger "$USER"   # keep it running without an open session
 .venv\Scripts\python scripts\service.py mcp-json D:\path\to\your\projects
 ```
 
-This writes a project-scoped `.mcp.json` with the endpoint and token. Clients that support project-scoped servers ask you to approve
-`sdlc-forge` the first time it loads that folder. Keep the file out of git (it holds the token), or use
-`<mcp-client> add --transport http sdlc-forge http://127.0.0.1:8765/mcp --header "Authorization: Bearer <token>"`.
+This writes a project-scoped `.mcp.json` with the endpoint and token. Clients that support project-scoped
+servers ask you to approve `sdlc-forge` the first time they load that folder. Keep the file out of git (it
+holds the token). Any other client connects over Streamable HTTP to `http://127.0.0.1:8765/mcp` with the
+header `Authorization: Bearer <token>`.
 
 ## Reaching it from other machines
 

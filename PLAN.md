@@ -415,7 +415,7 @@ Per-project `sdlc.yaml` (committed in the generated repo) holds the stack, envs,
 Client registration (any MCP client that starts servers over stdio):
 
 ```powershell
-<mcp-client> add sdlc-forge -- python -m sdlc_forge serve --config <repo>/sdlc-forge.toml
+python -m sdlc_forge serve --config <repo>/sdlc-forge.toml
 ```
 
 ---

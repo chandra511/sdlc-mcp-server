@@ -1042,11 +1042,15 @@ python -m venv .venv
 
 ### Register with an MCP client (stdio)
 
+Any MCP client that starts local servers over stdio can run SDLC Forge. Give it this command:
+
 ```powershell
-<mcp-client> add sdlc-forge -- <repo>\.venv\Scripts\sdlc-forge.exe serve --config <repo>\sdlc-forge.toml
+<repo>\.venv\Scripts\sdlc-forge.exe serve --config <repo>\sdlc-forge.toml
 ```
 
 ### JSON client configuration
+
+Clients configured with an `mcpServers` JSON file take the same command:
 
 ```json
 {
