@@ -160,6 +160,18 @@ HINTS: dict[str, str] = {
     "release-documented": "release_notes",
     "released-and-live": "release_publish, promote to prod",
     "handover-ready": "handover_package",
+    "stages-signed-off": "flow_status, then flow_signoff once each stage's approver agrees",
+    "decision-maker": "stakeholder_add(role='client', 'product_owner' or 'sponsor')",
+    "accountable-owner": "stakeholder_add(raci='A') for the one accountable stakeholder",
+    "sprint-planned": "sprint_create, then sprint_plan",
+    "unit-tests-green": "test_run(kind='backend') and test_run(kind='frontend'), fix the failures",
+    "api-tests-green": "test_run(kind='backend'), fix the failing API tests",
+    "performance-target": "perf_test against staging",
+    "dast-clean": "dast_scan, then fix or finding_triage the high-risk issues",
+    "no-open-major-incidents": "incident_list, then incident_resolve",
+    "monitoring-configured": "observability_setup, observability_up, alert_receiver_add",
+    "backups-configured": "backup_schedule",
+    "dr-drill-recent": "dr_drill",
 }
 
 

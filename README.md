@@ -77,8 +77,9 @@ tool's phase. For example:
 - deploying to staging waits for staging;
 - deploying to production and publishing a release wait for release.
 
-A call made too early is refused. The refusal says which phase the tool belongs to and how to get
-there. Some calls are not limited:
+A call made too early is refused, and the refusal is a repair plan. It gives the phase the tool belongs
+to, each check that the project's next gate still fails with the tool that fixes it, and which tools from
+the same toolset can run now. Some calls are not limited:
 - read-only tools (lists, status, validation, diagrams) run in any phase;
 - going back is allowed, so a project in testing can still fix its design and regenerate code.
 

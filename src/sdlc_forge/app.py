@@ -66,7 +66,13 @@ class App:
 
     def phase_refusal(self, tool: str, args: Mapping[str, Any]) -> str | None:
         """Why this call may not run in the project's current phase, or ``None`` when it may."""
-        from sdlc_forge.services import gate_evidence, phase_guard
+        detail = self.phase_refusal_detail(tool, args)
+        return None if detail is None else str(detail["message"])
+
+    def phase_refusal_detail(self, tool: str, args: Mapping[str, Any]) -> dict[str, Any] | None:
+        """A call that may not run in the project's current phase: why, the failing checks of the project's
+        next gate with the tool that fixes each, and what the tool's toolset can run now."""
+        from sdlc_forge.services import flow, gate_evidence, gates, phase_guard
         from sdlc_forge.services.common import PHASES
 
         if not self.settings.policy.enforce_phase_order:
@@ -84,10 +90,26 @@ class App:
             if p is None or not gate_evidence.project_policy(p)["require_phase_order"]:
                 return None  # an unknown project is the tool's own error to report
             current = p.phase
-        need = phase_guard.tool_phase(tool, toolset, args, self.settings.policy.protected_envs)
-        if PHASES.index(need) <= PHASES.index(current):
-            return None
-        return phase_guard.refusal(tool, need, slug, current)
+            need = phase_guard.tool_phase(tool, toolset, args, self.settings.policy.protected_envs)
+            if PHASES.index(need) <= PHASES.index(current):
+                return None
+            gate = gates.evaluate(s, p, PHASES[PHASES.index(current) + 1])
+            failing = [
+                {"rule": r["rule"], "description": r["description"], "fix": flow.HINTS.get(r["rule"], "")}
+                for r in gate["results"]
+                if not r["passed"]
+            ]
+        protected = self.settings.policy.protected_envs
+        runnable = [
+            t.name
+            for t in self.toolsets.toolsets[toolset].tools
+            if not (t.annotations and t.annotations.read_only_hint)
+            and "project" in inspect.signature(t.fn).parameters
+            and PHASES.index(phase_guard.tool_phase(t.name, toolset, {}, protected)) <= PHASES.index(current)
+        ]
+        return phase_guard.refusal(
+            tool, need, slug, current, toolset=toolset, runnable_in_toolset=runnable, failing_checks=failing
+        )
 
     def unlisted(self, tool: str) -> str | None:
         """Why a registered tool is not listed right now, or ``None`` when it is (or doesn't exist)."""
@@ -155,9 +177,16 @@ def _phase_order_middleware(holder: dict[str, App]) -> Any:
         args = params.get("arguments") or {}
         name = str(params.get("name", ""))
         args = args if isinstance(args, Mapping) else {}
-        reason = app.unlisted(name) or app.phase_refusal(name, args)
-        if reason is not None:
-            return CallToolResult(content=[TextContent(type="text", text=reason)], is_error=True)
+        unlisted = app.unlisted(name)
+        if unlisted is not None:
+            return CallToolResult(content=[TextContent(type="text", text=unlisted)], is_error=True)
+        refused = app.phase_refusal_detail(name, args)
+        if refused is not None:
+            return CallToolResult(
+                content=[TextContent(type="text", text=str(refused["message"]))],
+                structured_content=refused,
+                is_error=True,
+            )
         result = await call_next(ctx)
         slug = args.get("project")
         if isinstance(slug, str) and not getattr(result, "is_error", False) and app.follow_phase(slug):

@@ -46,9 +46,20 @@ async def test_tools_cannot_run_ahead_of_the_phase(strict: App) -> None:
     async with Client(strict.server) as c:
         slug = (await call(c, "project_create", name="Bakery", init_git=False))["slug"]  # no project yet
 
-        msg = await fails(c, "data_model_define", project=slug, entities=ENTITIES)
+        res = await c.call_tool("data_model_define", {"project": slug, "entities": ENTITIES})
+        assert res.is_error
+        msg = res.content[0].text
         assert "data_model_define belongs to the design phase" in msg and "'bakery' is in inception" in msg
         assert "lifecycle_advance" in msg and "phase_tools" in msg
+        # the refusal says what to do instead: each failing check of the next gate, and the tool to fix it
+        assert "To finish the inception -> requirements gate" in msg
+        assert "- stakeholder-identified:" in msg and "-> stakeholder_add" in msg
+        assert "No tool from architecture that changes the project runs in inception." in msg
+        detail = res.structured_content
+        assert detail["reason"] == "ahead-of-phase" and detail["tool_phase"] == "design"
+        assert detail["next_gate"]["to"] == "requirements"
+        checks = {c["rule"]: c["fix"] for c in detail["next_gate"]["failing_checks"]}
+        assert checks["vision-defined"].startswith("project_update") and all(checks.values())
 
         # read-only tools and the work of the current phase are fine
         assert (await call(c, "data_model_list", project=slug)) == []
@@ -81,12 +92,20 @@ async def test_a_delivery_walks_the_phases_in_order(strict: App) -> None:
         await call(c, "api_crud_design", project=slug, entity="Order")
         msg = await fails(c, "backend_scaffold", project=slug, db_engine="sqlite")
         assert "belongs to the implementation phase" in msg and "design -> implementation" in msg
+        assert "- adr-accepted:" in msg and "-> adr_create" in msg  # what the design gate still needs
 
         await _advance(c, slug, "implementation")
         await call(c, "backend_scaffold", project=slug, db_engine="sqlite")
         # going back is allowed: the design can still change during implementation
         await call(c, "api_crud_design", project=slug, entity="Product", operations=["list", "get"])
-        assert "staging phase" in await fails(c, "deploy", project=slug, env="staging")
+        res = await c.call_tool("deploy", {"project": slug, "env": "staging"})
+        assert res.is_error and "staging phase" in res.content[0].text
+        # the same toolset may have something that fits now (here: nothing in deploy before staging)
+        assert res.structured_content["runnable_now_in_toolset"] == {"toolset": "deploy", "tools": []}
+        res = await c.call_tool("uat_checklist", {"project": slug})
+        runnable = res.structured_content["runnable_now_in_toolset"]  # UAT waits for staging; tests don't
+        assert res.is_error and runnable["toolset"] == "testing"
+        assert "test_run" in runnable["tools"] and "uat_checklist" not in runnable["tools"]
 
     # environments: staging opens in staging, production only in release
     refusal = strict.phase_refusal
@@ -186,3 +205,10 @@ def test_every_phase_lists_fewer_tools_than_the_whole_server(app: App) -> None:
     assert "sprint_plan" in phase_guard.visible_tools("design", tools, ["prod"])
     assert "sast_scan" in phase_guard.visible_tools("testing", tools, ["prod"])
     assert "dr_drill" in phase_guard.visible_tools("release", tools, ["prod"])
+
+
+def test_every_gate_check_names_the_tool_that_fixes_it() -> None:
+    from sdlc_forge.services import flow, gates
+
+    rules = {r.id for rs in gates.GATES.values() for r in rs}
+    assert rules <= set(flow.HINTS), rules - set(flow.HINTS)

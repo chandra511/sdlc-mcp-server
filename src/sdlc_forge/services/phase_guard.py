@@ -106,14 +106,48 @@ def tool_phase(tool: str, toolset: str, args: Mapping[str, Any], protected_envs:
     return phase
 
 
-def refusal(tool: str, needed: str, project: str, current: str) -> str:
+def refusal(
+    tool: str,
+    needed: str,
+    project: str,
+    current: str,
+    *,
+    toolset: str = "",
+    runnable_in_toolset: list[str] | None = None,
+    failing_checks: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """A refused call, as structured data plus the message an agent reads: why, what the project's next gate
+    still needs (each failing check with the tool that fixes it), and what the tool's toolset can do now."""
     nxt = PHASES[PHASES.index(current) + 1]
-    return (
+    checks = failing_checks or []
+    runnable = runnable_in_toolset or []
+    lines = [
         f"{tool} belongs to the {needed} phase, and project {project!r} is in {current}. "
-        f"Tools that change a project can't run ahead of its phase. Finish the {current} -> {nxt} gate "
-        f"(lifecycle_gates shows what is missing, flow_status the next tool), then lifecycle_advance. "
-        f"Read-only tools work in any phase; phase_tools lists what can run now."
-    )
+        "Tools that change a project can't run ahead of its phase."
+    ]
+    if checks:
+        lines.append(f"To finish the {current} -> {nxt} gate, fix these checks, then lifecycle_advance:")
+        lines += [
+            f"- {c['rule']}: {c['description']}" + (f" -> {c['fix']}" if c.get("fix") else "") for c in checks
+        ]
+    else:
+        lines.append(f"The {current} -> {nxt} gate passes: call lifecycle_advance to move on.")
+    if toolset:
+        if runnable:
+            lines.append(f"Tools from {toolset} that can run now: {', '.join(runnable)}.")
+        else:
+            lines.append(f"No tool from {toolset} that changes the project runs in {current}.")
+    lines.append("Read-only tools work in any phase; phase_tools lists everything that can run now.")
+    return {
+        "refused": tool,
+        "reason": "ahead-of-phase",
+        "tool_phase": needed,
+        "project": project,
+        "phase": current,
+        "next_gate": {"from": current, "to": nxt, "failing_checks": checks},
+        "runnable_now_in_toolset": {"toolset": toolset, "tools": runnable},
+        "message": "\n".join(lines),
+    }
 
 
 def allowed_now(tools: list[tuple[str, str, bool]], phase: str, protected_envs: list[str]) -> dict[str, Any]:

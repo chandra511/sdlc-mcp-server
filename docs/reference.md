@@ -60,6 +60,13 @@ A tool that changes a project runs only once the project has reached the tool's 
 (`services/phase_guard.py`). The rule is checked in a server middleware before the tool runs, and a
 refused call is recorded in the audit log.
 
+A refusal tells the agent what to do instead, in its text and as structured content:
+- **The reason:** the tool's phase and the project's phase.
+- **`next_gate.failing_checks`:** each rule of the project's next gate that still fails, with its
+  description and the tool that fixes it (the same hints as `flow_status`).
+- **`runnable_now_in_toolset`:** the tools from the refused tool's toolset that can run in the current
+  phase.
+
 | Earliest phase | Tools that change a project |
 |---|---|
 | inception | `project`, `requirements`, `planning`, `vcs`, `docs`, `governance`, `tracker` |
