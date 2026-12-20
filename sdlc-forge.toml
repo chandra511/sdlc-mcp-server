@@ -9,9 +9,11 @@ http_host = "127.0.0.1"
 http_port = 8765
 # http_token: set SDLC_HTTP_TOKEN in the environment instead of writing it here.
 log_level = "INFO"
-toolsets = ["core", "project", "requirements", "planning", "architecture", "backend", "frontend",
-            "database", "quality", "testing", "security", "vcs", "cicd", "containers",
-            "environments", "deploy", "release", "docs", "handover"]
+# toolsets: leave unset for the default set (every toolset except "tracker", which syncs with an external
+# issue tracker). To trim the list, start from:
+# toolsets = ["core", "project", "requirements", "planning", "architecture", "ux", "backend", "frontend",
+#             "database", "quality", "testing", "security", "vcs", "cicd", "containers", "environments",
+#             "deploy", "release", "ops", "docs", "handover", "governance"]
 
 [policy]
 protected_envs = ["prod"]

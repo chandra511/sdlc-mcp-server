@@ -15,6 +15,8 @@ gcp-cloudrun (the cloud ones verified against stubbed CLIs). Backends come from 
 (default), Django + DRF, or Express + TypeScript; frontends from frontend packs: React + Vite (default) or
 Next.js ([docs/stack-packs.md](docs/stack-packs.md)).
 
+Every tool, by toolset, with what it does: [docs/tools.md](docs/tools.md) (generated from the registry).
+
 ## What Phase 0 provides (foundation)
 
 | Piece | Where | What it does |
@@ -46,11 +48,11 @@ written reason.
 | `requirements` | `stakeholder_add/list/remove` (with RACI), `requirement_add/update/get/list`, `requirements_approve`, `requirement_validate` (finds ambiguous words, untestable NFRs, missing acceptance criteria, duplicates, missing NFR categories), `requirements_export` (PRD / SRS / CSV into `docs/`, with diff preview), `traceability_matrix` |
 | `planning` | `epic_create/list`, `story_create/update/get/list` (Gherkin criteria, Fibonacci points, Definition of Ready and Done checks), `estimate_assist`, `task_create/update/list` (board), `sprint_create/plan/start/close/list` (capacity checks, velocity, carry-over), `risk_add/update/list`, `roadmap_generate` (Mermaid gantt + forecast) |
 
-Gates that check things automatically today: **inception -> requirements** (vision, stakeholders, a
-decision-maker, one Accountable), **requirements -> design** (functional requirements, acceptance
-criteria and approval on every MUST, NFRs for performance/security/availability, validation clean) and
-**design -> implementation** (see Phase 2). Later gates are reported as "not yet automated": review them by
-hand and advance with an override reason until their roadmap phase lands.
+Every gate is checked automatically against recorded evidence: **inception -> requirements** (vision,
+stakeholders, a decision-maker, one Accountable), **requirements -> design** (functional requirements,
+acceptance criteria and approval on every MUST, NFRs for performance/security/availability, validation clean),
+**design -> implementation** (see Phase 2), and the later gates described with their phases below. A failing
+rule says what is missing; only the user can override a gate, with a recorded reason.
 
 ## What Phase 2 provides (design)
 
@@ -294,6 +296,7 @@ fingerprint: new problems are added and ones that are gone are marked fixed.
 **Gates now automated:**
 - **implementation -> testing:**
   - every MUST story and every story in an active sprint is done
+  - no designed endpoint is still the generated stub that answers 501 (`endpoints-implemented`)
   - lint and type checks clean on backend and frontend
   - unit tests green
   - backend coverage at or above `policy.coverage_min` (default 80%)

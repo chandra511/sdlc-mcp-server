@@ -1,5 +1,5 @@
 # SDLC Forge's own pipeline on Gitea Actions (act_runner, Ubuntu 24.04 job image).
-# Lint and types once; the test suite on every supported Python. Windows runs locally (see README).
+# Each job installs into its own venv (jobs share the runner's Python cache). Lint and types once; the test suite on every supported Python. Windows runs locally (see README).
 name: ci
 on:
   push:
@@ -14,10 +14,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python -m pip install -e ".[dev]"
-      - run: ruff check src tests
-      - run: ruff format --check src tests
-      - run: mypy
+      - run: python -m venv .ci-venv && .ci-venv/bin/python -m pip install -q -e ".[dev]"
+      - run: .ci-venv/bin/ruff check src tests scripts
+      - run: .ci-venv/bin/ruff format --check src tests scripts
+      - run: .ci-venv/bin/mypy
 
   test:
     runs-on: ubuntu-latest
@@ -30,6 +30,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install -e ".[dev]"
+      - run: python -m venv .ci-venv && .ci-venv/bin/python -m pip install -q -e ".[dev]"
       - run: git config --global user.email ci@sdlc-forge.local && git config --global user.name "SDLC Forge CI"
-      - run: python -m pytest -q -p no:cacheprovider
+      - run: .ci-venv/bin/python -m pytest -q -p no:cacheprovider

@@ -115,6 +115,33 @@ def typecheck_clean(s: Session, p: Project) -> tuple[bool, Any]:
     return _scans_ok(s, p, "typecheck")
 
 
+# The line every backend generator puts in an endpoint it can only stub (custom, non-CRUD endpoints).
+STUB_MARKER = "TODO: implement (designed in docs/api/openapi.yaml)"
+_SOURCE_SUFFIXES = (".py", ".ts", ".js")
+_SKIP_DIRS = {".venv", "node_modules", "dist", "build", "__pycache__", "migrations", "tests"}
+
+
+def endpoints_implemented(s: Session, p: Project) -> tuple[bool, Any]:
+    """No designed endpoint is still the generated stub that answers 501 "Not implemented yet"."""
+    backend = _project_file(p, "backend")
+    if backend is None or not backend.is_dir():
+        return True, {"detail": "no backend yet"}
+    stubs: list[str] = []
+    for f in sorted(backend.rglob("*")):
+        if f.suffix not in _SOURCE_SUFFIXES or _SKIP_DIRS & set(f.relative_to(backend).parts):
+            continue
+        try:
+            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        stubs += [
+            f"{f.relative_to(backend).as_posix()}:{n}"
+            for n, line in enumerate(lines, 1)
+            if STUB_MARKER in line
+        ]
+    return not stubs, {"stubbed_endpoints": len(stubs), "where": stubs[:20]}
+
+
 def unit_tests_green(s: Session, p: Project) -> tuple[bool, Any]:
     surfaces = _surfaces(p)
     if not surfaces:

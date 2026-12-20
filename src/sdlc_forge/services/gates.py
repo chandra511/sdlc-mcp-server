@@ -258,6 +258,11 @@ GATES: dict[tuple[str, str], list[Rule]] = {
     ],
     ("implementation", "testing"): [
         Rule("stories-done", "Every MUST story and every story in an active sprint is done", ev.stories_done),
+        Rule(
+            "endpoints-implemented",
+            "No designed endpoint is still a generated stub answering 501",
+            ev.endpoints_implemented,
+        ),
         Rule("lint-clean", "The latest lint run has no errors (backend and frontend)", ev.lint_clean),
         Rule(
             "typecheck-clean",

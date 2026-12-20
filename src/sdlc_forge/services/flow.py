@@ -77,7 +77,7 @@ STAGES: tuple[Stage, ...] = (
         "Backend developers",
         "implementation",
         "tech lead",
-        ("backend-tests-green", "lint-clean", "typecheck-clean", "coverage"),
+        ("backend-tests-green", "endpoints-implemented", "lint-clean", "typecheck-clean", "coverage"),
         "The API built from the design, its rules enforced and tested",
     ),
     Stage(
@@ -140,6 +140,7 @@ HINTS: dict[str, str] = {
     "stories-designed": "design_apply or api_design / ux_screens_define with stories, traceability_stories",
     "ux-designed": "ux_personas_define, ux_screens_define, ux_review",
     "backend-tests-green": "backend_generate, then test_run(kind='backend')",
+    "endpoints-implemented": "write the logic of each stubbed endpoint (see evidence.where), then test_run",
     "lint-clean": "quality_lint, fix the findings",
     "typecheck-clean": "quality_typecheck, fix the findings",
     "coverage": "write tests, test_run(kind='backend')",
