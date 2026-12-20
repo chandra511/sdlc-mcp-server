@@ -22,6 +22,19 @@ def strict(settings: Settings) -> Iterator[App]:
     a.db.dispose()
 
 
+@pytest.fixture
+def following(settings: Settings) -> Iterator[App]:
+    settings.policy.enforce_phase_order = True
+    settings.toolsets_follow_phase = True  # both server defaults
+    a = build_app(settings)
+    yield a
+    a.db.dispose()
+
+
+async def _listed(c: Client) -> set[str]:
+    return {t.name for t in (await c.list_tools()).tools}
+
+
 async def _advance(c: Client, slug: str, *phases: str) -> None:
     for phase in phases:
         await call(
@@ -116,3 +129,60 @@ def test_every_tool_named_in_the_rules_exists(app: App) -> None:
     assert set(phase_guard.TOOLSET_PHASE.values()) | set(phase_guard.TOOL_PHASE.values()) <= set(
         phase_guard.PHASES
     )
+
+
+async def test_the_tool_list_follows_the_project_phase(following: App) -> None:
+    async with Client(following.server) as c:
+        listed = await _listed(c)
+        assert {"project_create", "requirement_add", "story_create", "phase_tools", "doctor"} <= listed
+        assert not listed & {"data_model_define", "backend_scaffold", "deploy", "release_publish"}
+        start = len(listed)
+
+        slug = (await call(c, "project_create", name="Bakery", init_git=False))["slug"]
+        msg = await fails(c, "backend_scaffold", project=slug, db_engine="sqlite")
+        assert "not in the tool list for the inception phase" in msg and "toolsets_enable(['backend'])" in msg
+
+        await _advance(c, slug, "requirements", "design")  # the list switches after the call on the project
+        listed = await _listed(c)
+        assert {
+            "data_model_define",
+            "api_design",
+            "ux_screens_define",
+            "threat_add",
+            "acceptance_define",
+        } <= listed
+        assert not listed & {"backend_scaffold", "sast_scan", "test_run", "deploy"}  # not yet: later phases
+        await call(c, "data_model_define", project=slug, entities=ENTITIES)
+
+        await _advance(c, slug, "implementation")
+        listed = await _listed(c)
+        assert {"backend_scaffold", "backend_generate", "test_run", "db_migrate", "commit"} <= listed
+        assert "data_model_list" in listed and "data_model_define" not in listed  # the design is reference
+        assert not listed & {"deploy", "ci_generate", "requirement_add"}
+
+        # the agent can still load more by hand, and that stays across phase switches
+        await c.call_tool("toolsets_enable", {"names": ["architecture"]})
+        assert "data_model_define" in await _listed(c)
+        await _advance(c, slug, "testing", "staging")
+        listed = await _listed(c)
+        assert {"deploy", "ci_generate", "image_build", "uat_checklist", "data_model_define"} <= listed
+        assert "release_publish" not in listed and "backend_scaffold" not in listed
+        await _advance(c, slug, "release")
+        assert {"release_publish", "deploy", "handover_package"} <= await _listed(c)
+        assert start < len(await _listed(c)) < sum(len(t.tools) for t in following.toolsets.toolsets.values())
+
+
+def test_every_phase_lists_fewer_tools_than_the_whole_server(app: App) -> None:
+    tools = [
+        (spec.name, t.name, bool(spec.annotations and spec.annotations.read_only_hint))
+        for t in app.toolsets.toolsets.values()
+        for spec in t.tools
+    ]
+    sizes = {p: len(phase_guard.visible_tools(p, tools, ["prod"])) for p in phase_guard.PHASES}
+    assert set(sizes) == set(phase_guard.PHASE_TOOLSETS)
+    assert all(n < len(tools) * 0.7 for n in sizes.values()), sizes
+    # every gate of a phase can be worked on with that phase's tools (spot checks)
+    assert "requirements_approve" in phase_guard.visible_tools("requirements", tools, ["prod"])
+    assert "sprint_plan" in phase_guard.visible_tools("design", tools, ["prod"])
+    assert "sast_scan" in phase_guard.visible_tools("testing", tools, ["prod"])
+    assert "dr_drill" in phase_guard.visible_tools("release", tools, ["prod"])

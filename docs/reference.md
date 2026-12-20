@@ -77,6 +77,34 @@ refused call is recorded in the audit log.
   relaxes a control, so it needs confirmation and a reason. The server setting
   `policy.enforce_phase_order = false` turns it off everywhere.
 
+### Tool list by phase
+
+With `toolsets_follow_phase` on (the default), the server lists the tools for the phase of the project
+the agent last worked on, and tells the client (`tools/list_changed`) when that changes: after a call
+on another project, or after `lifecycle_advance`. Each phase has **work** toolsets and **reference**
+toolsets (`PHASE_TOOLSETS` in `services/phase_guard.py`):
+- **Work toolsets:** every tool that can run in the phase is listed.
+- **Reference toolsets:** only the read-only tools are listed. During implementation, for example, the
+  agent reads the design but does not edit it.
+
+| Phase | Tools listed | Work toolsets | Reference |
+|---|---|---|---|
+| inception, requirements | 60 | project, requirements, planning, docs | |
+| design | 107 | project, requirements, planning, architecture, ux, security, testing, docs | |
+| implementation | 139 | project, planning, backend, frontend, database, quality, testing, vcs, docs | architecture, ux, security |
+| testing | 147 | project, planning, backend, frontend, database, quality, testing, security, vcs, docs | architecture |
+| staging | 153 | project, testing, security, vcs, cicd, containers, environments, deploy, release, ops, handover, docs | planning, database |
+| release | 107 | project, environments, deploy, release, ops, handover, docs, governance | testing, security, vcs |
+| maintenance | 182 | project, backend, frontend, database, testing, vcs, environments, deploy, release, ops, docs | planning, quality, security, architecture |
+
+- **Always listed:** the `core` toolset.
+- **Loaded by hand:** toolsets the agent loads itself with `toolsets_enable` stay listed across switches
+  until it disables them.
+- **Unlisted tools:** calling a tool that isn't listed returns how to load it, instead of an unknown-tool
+  error.
+- **One shared server:** over HTTP, all clients of one server share one tool list.
+- **Turning it off:** `toolsets_follow_phase = false` lists the fixed `toolsets` set instead.
+
 ## Design: architecture, data model, API, UX
 
 | Toolset | Tools |

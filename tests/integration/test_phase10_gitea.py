@@ -237,6 +237,7 @@ def gitea_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_gitea: FakeG
     settings: Settings = load_settings(
         workspace_root=tmp_path / "ws",
         policy={"enforce_phase_order": False},  # tools run on a project that stays in inception
+        toolsets_follow_phase=False,
         providers={
             "tracker": "gitea",
             "vcs_host": "gitea",
@@ -515,6 +516,7 @@ async def test_live_gitea_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyP
     settings = load_settings(
         workspace_root=tmp_path / "ws",
         policy={"enforce_phase_order": False},  # tools run on a project that stays in inception
+        toolsets_follow_phase=False,
         providers={
             "tracker": "gitea",
             "vcs_host": "gitea",

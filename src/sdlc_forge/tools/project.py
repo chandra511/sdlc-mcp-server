@@ -108,7 +108,6 @@ def register(app: App) -> None:
         tools = [
             (spec.name, t.name, bool(spec.annotations and spec.annotations.read_only_hint))
             for t in ts.toolsets.values()
-            if t.name in ts.enabled
             for spec in t.tools
             if "project" in inspect.signature(spec.fn).parameters
         ]

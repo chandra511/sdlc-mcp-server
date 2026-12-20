@@ -101,6 +101,9 @@ class Settings(BaseSettings):
     http_token_file: Path | None = None
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     toolsets: list[str] = Field(default_factory=lambda: list(DEFAULT_TOOLSETS))
+    # List the tools for the phase of the project the agent is working on (services/phase_guard.py
+    # PHASE_TOOLSETS), and switch when it moves on. ``toolsets`` applies only when this is off.
+    toolsets_follow_phase: bool = True
 
     policy: PolicySettings = Field(default_factory=PolicySettings)
     runner: RunnerSettings = Field(default_factory=RunnerSettings)

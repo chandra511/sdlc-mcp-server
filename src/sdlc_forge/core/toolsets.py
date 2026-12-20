@@ -120,7 +120,12 @@ class ToolsetManager:
     def __init__(self, server: MCPServer) -> None:
         self.server = server
         self.toolsets: dict[str, Toolset] = {n: Toolset(n, d) for n, d in CATALOG.items()}
+        # Toolsets switched on as a whole: by the ``toolsets`` setting, or by the agent (toolsets_enable).
         self.enabled: set[str] = set()
+        # Single tools shown on top of those, chosen for the active project's phase (toolsets_follow_phase).
+        self.phase_tools: set[str] = set()
+        # The tools the MCP server currently lists.
+        self.shown: set[str] = set()
 
     def tool(
         self,
@@ -152,13 +157,15 @@ class ToolsetManager:
                 ),
             )
             self.toolsets[toolset].tools.append(spec)
-            if toolset in self.enabled:
+            if toolset in self.enabled or spec.name in self.phase_tools:
                 self._add(spec)
             return fn
 
         return decorator
 
     def _add(self, spec: ToolSpec) -> None:
+        if spec.name in self.shown:
+            return
         self.server.add_tool(
             spec.fn,
             name=spec.name,
@@ -166,14 +173,38 @@ class ToolsetManager:
             description=spec.description,
             annotations=spec.annotations,
         )
+        self.shown.add(spec.name)
+
+    def _sync(self) -> bool:
+        """Show exactly the tools of the enabled toolsets plus the phase tools; True when the list changed."""
+        wanted = {spec.name for n in self.enabled for spec in self.toolsets[n].tools} | self.phase_tools
+        changed = False
+        for ts in self.toolsets.values():
+            for spec in ts.tools:
+                if spec.name in wanted and spec.name not in self.shown:
+                    self._add(spec)
+                    changed = True
+                elif spec.name not in wanted and spec.name in self.shown:
+                    self.server.remove_tool(spec.name)
+                    self.shown.discard(spec.name)
+                    changed = True
+        return changed
+
+    def set_phase_tools(self, names: set[str]) -> bool:
+        """Show these tools besides the enabled toolsets, replacing the previous set; True on a change."""
+        self.phase_tools = set(names)
+        return self._sync()
 
     def find(self, name: str) -> tuple[str, ToolSpec] | None:
-        """The enabled tool called ``name`` and its toolset."""
+        """The listed tool called ``name`` and its toolset."""
+        return self.locate(name) if name in self.shown else None
+
+    def locate(self, name: str) -> tuple[str, ToolSpec] | None:
+        """The registered tool called ``name`` and its toolset, listed or not."""
         for ts in self.toolsets.values():
-            if ts.name in self.enabled:
-                for spec in ts.tools:
-                    if spec.name == name:
-                        return ts.name, spec
+            for spec in ts.tools:
+                if spec.name == name:
+                    return ts.name, spec
         return None
 
     def _validate(self, names: list[str]) -> list[str]:
@@ -190,9 +221,8 @@ class ToolsetManager:
             if n in self.enabled:
                 continue
             self.enabled.add(n)
-            for spec in self.toolsets[n].tools:
-                self._add(spec)
             changed.append(n)
+        self._sync()
         return changed
 
     def disable(self, names: list[str]) -> list[str]:
@@ -203,9 +233,8 @@ class ToolsetManager:
             if n not in self.enabled:
                 continue
             self.enabled.discard(n)
-            for spec in self.toolsets[n].tools:
-                self.server.remove_tool(spec.name)
             changed.append(n)
+        self._sync()
         return changed
 
     def describe(self) -> list[dict[str, Any]]:
@@ -214,6 +243,7 @@ class ToolsetManager:
                 "name": ts.name,
                 "description": ts.description,
                 "enabled": ts.name in self.enabled,
+                "listed_tools": sum(spec.name in self.shown for spec in ts.tools),
                 "status": "available" if ts.tools else "planned",
                 "profiles": ["@" + p for p, members in PROFILES.items() if ts.name in members],
                 "tools": [t.name for t in ts.tools],

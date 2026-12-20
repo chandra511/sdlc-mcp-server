@@ -143,3 +143,91 @@ def allowed_now(tools: list[tuple[str, str, bool]], phase: str, protected_envs: 
         "notes": notes,
         "read_only_tools": "always available",
     }
+
+
+#: What the agent sees in each phase when the tool list follows the project's phase
+#: (``toolsets_follow_phase``). "work" toolsets show every tool that can run in the phase; "reference"
+#: toolsets show only their read-only tools (during implementation the agent reads the design but does not
+#: edit it). ``core`` is always on, and so is any toolset the agent enables itself with toolsets_enable.
+_BUILD = ("backend", "frontend", "database", "quality", "testing", "security", "vcs")
+PHASE_TOOLSETS: dict[str, dict[str, tuple[str, ...]]] = {
+    "inception": {"work": ("project", "requirements", "planning", "docs"), "reference": ()},
+    "requirements": {"work": ("project", "requirements", "planning", "docs"), "reference": ()},
+    # the design gate also checks the threat model (security), and test design starts here (testing)
+    "design": {
+        "work": ("project", "requirements", "planning", "architecture", "ux", "security", "testing", "docs"),
+        "reference": (),
+    },
+    # building: code, migrations, tests and lint; the design is reference (going back is toolsets_enable away)
+    "implementation": {
+        "work": (
+            "project",
+            "planning",
+            "backend",
+            "frontend",
+            "database",
+            "quality",
+            "testing",
+            "vcs",
+            "docs",
+        ),
+        "reference": ("architecture", "ux", "security"),
+    },
+    # the testing -> staging gate checks API tests, the dependency audit, SAST and the migrations
+    "testing": {"work": ("project", "planning", *_BUILD, "docs"), "reference": ("architecture",)},
+    # the DevOps and release stages: pipelines, images, environments, deploys, UAT, operations, handover
+    "staging": {
+        "work": (
+            "project",
+            "testing",
+            "security",
+            "vcs",
+            "cicd",
+            "containers",
+            "environments",
+            "deploy",
+            "release",
+            "ops",
+            "handover",
+            "docs",
+        ),
+        "reference": ("planning", "database"),
+    },
+    "release": {
+        "work": ("project", "environments", "deploy", "release", "ops", "handover", "docs", "governance"),
+        "reference": ("testing", "security", "vcs"),
+    },
+    # fixes and hotfixes: the build tools again, plus releasing and running the app
+    "maintenance": {
+        "work": (
+            "project",
+            "backend",
+            "frontend",
+            "database",
+            "testing",
+            "vcs",
+            "environments",
+            "deploy",
+            "release",
+            "ops",
+            "docs",
+        ),
+        "reference": ("planning", "quality", "security", "architecture"),
+    },
+}
+
+
+def visible_tools(phase: str, tools: list[tuple[str, str, bool]], protected_envs: list[str]) -> set[str]:
+    """The tools to show in ``phase``: (name, toolset, read_only) for every registered tool in, names out."""
+    plan = PHASE_TOOLSETS[phase]
+    idx = PHASES.index(phase)
+    out = set()
+    for name, toolset, read_only in tools:
+        if toolset == "core":
+            out.add(name)
+        elif toolset in plan["work"]:
+            if read_only or PHASES.index(tool_phase(name, toolset, {}, protected_envs)) <= idx:
+                out.add(name)
+        elif toolset in plan["reference"] and read_only:
+            out.add(name)
+    return out

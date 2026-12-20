@@ -194,6 +194,7 @@ def gh_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
         workspace_root=tmp_path / "ws",
         providers={"tracker": "github"},
         policy={"enforce_phase_order": False},  # tools run on a project that stays in inception
+        toolsets_follow_phase=False,
     )
 
 

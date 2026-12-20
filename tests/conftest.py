@@ -20,6 +20,7 @@ def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
     # Most tests exercise one tool on a project that stays in "inception"; the phase-order rule itself, and
     # a delivery that walks the phases with it on, are tested in test_phase_order.py.
     s.policy.enforce_phase_order = False
+    s.toolsets_follow_phase = False  # every tool listed; following the phase is tested there too
     return s
 
 

@@ -94,7 +94,9 @@ async def test_toolset_tools_appear_and_disappear(app: App) -> None:
 
 async def test_toolset_profiles(tmp_path: Path) -> None:
     """A profile loads one stage's toolsets; the others can be added (and removed) while connected."""
-    app = build_app(load_settings(workspace_root=tmp_path / "ws", toolsets=["@plan"]))
+    app = build_app(
+        load_settings(workspace_root=tmp_path / "ws", toolsets=["@plan"], toolsets_follow_phase=False)
+    )
     try:
         assert app.toolsets.enabled == {"core", *PROFILES["plan"]}
         async with Client(app.server) as c:

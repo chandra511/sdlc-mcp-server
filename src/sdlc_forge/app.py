@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import logging
 from collections.abc import Mapping
@@ -61,6 +62,7 @@ class App:
     procs: ProcessManager
     vault: Vault
     jobs: JobManager
+    _follow_phase: str | None = None  # the phase whose tools are listed (toolsets_follow_phase)
 
     def phase_refusal(self, tool: str, args: Mapping[str, Any]) -> str | None:
         """Why this call may not run in the project's current phase, or ``None`` when it may."""
@@ -87,6 +89,43 @@ class App:
             return None
         return phase_guard.refusal(tool, need, slug, current)
 
+    def unlisted(self, tool: str) -> str | None:
+        """Why a registered tool is not listed right now, or ``None`` when it is (or doesn't exist)."""
+        if self.toolsets.find(tool) is not None:
+            return None
+        found = self.toolsets.locate(tool)
+        if found is None:
+            return None
+        phase = f" for the {self._follow_phase} phase" if self._follow_phase else ""
+        return (
+            f"{tool} (toolset {found[0]}) is not in the tool list{phase}. Load it with "
+            f"toolsets_enable([{found[0]!r}]) if this is really the step to take; phase_tools shows what "
+            "fits now."
+        )
+
+    def follow_phase(self, slug: str) -> bool:
+        """List the tools for this project's phase; True when the tool list changed."""
+        from sdlc_forge.services import phase_guard
+
+        if not self.settings.toolsets_follow_phase:
+            return False
+        with self.db.session() as s:
+            p = s.scalar(select(Project).where(Project.slug == slug))
+            if p is None:
+                return False
+            phase = p.phase
+        if phase == self._follow_phase:
+            return False
+        self._follow_phase = phase
+        tools = [
+            (spec.name, t.name, bool(spec.annotations and spec.annotations.read_only_hint))
+            for t in self.toolsets.toolsets.values()
+            for spec in t.tools
+        ]
+        return self.toolsets.set_phase_tools(
+            phase_guard.visible_tools(phase, tools, self.settings.policy.protected_envs)
+        )
+
     def confirm_gate(
         self,
         action: str,
@@ -104,8 +143,9 @@ class App:
 
 
 def _phase_order_middleware(holder: dict[str, App]) -> Any:
-    """Refuses a tool call that would run ahead of the project's phase (inside the audit middleware, so
-    the refusal is recorded)."""
+    """Refuses a tool call that would run ahead of the project's phase, or a tool that isn't listed (inside
+    the audit middleware, so the refusal is recorded). After a call on a project, lists that project's
+    phase's tools (toolsets_follow_phase) and tells the client when the list changed."""
 
     async def phase_order(ctx: Any, call_next: Any) -> Any:
         app = holder.get("app")
@@ -113,10 +153,17 @@ def _phase_order_middleware(holder: dict[str, App]) -> Any:
             return await call_next(ctx)
         params = ctx.params or {}
         args = params.get("arguments") or {}
-        reason = app.phase_refusal(str(params.get("name", "")), args if isinstance(args, Mapping) else {})
-        if reason is None:
-            return await call_next(ctx)
-        return CallToolResult(content=[TextContent(type="text", text=reason)], is_error=True)
+        name = str(params.get("name", ""))
+        args = args if isinstance(args, Mapping) else {}
+        reason = app.unlisted(name) or app.phase_refusal(name, args)
+        if reason is not None:
+            return CallToolResult(content=[TextContent(type="text", text=reason)], is_error=True)
+        result = await call_next(ctx)
+        slug = args.get("project")
+        if isinstance(slug, str) and not getattr(result, "is_error", False) and app.follow_phase(slug):
+            with contextlib.suppress(Exception):  # the client re-reads the tool list
+                await ctx.session.send_tool_list_changed()
+        return result
 
     return phase_order
 
@@ -212,11 +259,28 @@ def build_app(settings: Settings) -> App:
         block_on_severity=settings.policy.block_on_severity,
         workspace_root=workspace.root,
     )
-    names = list(settings.toolsets)
+    names = ["core"] if settings.toolsets_follow_phase else list(settings.toolsets)
     if settings.providers.tracker != "internal" and "tracker" not in names:
         names.append("tracker")  # a configured tracker brings its tools along
     toolsets.enable(names)
+    if settings.toolsets_follow_phase:  # until the agent works on a project: the inception tools
+        from sdlc_forge.services import phase_guard
+
+        all_tools = [
+            (spec.name, t.name, bool(spec.annotations and spec.annotations.read_only_hint))
+            for t in toolsets.toolsets.values()
+            for spec in t.tools
+        ]
+        toolsets.set_phase_tools(
+            phase_guard.visible_tools("inception", all_tools, settings.policy.protected_envs)
+        )
+        app._follow_phase = "inception"
     log.info(
-        "SDLC Forge %s ready; workspace=%s toolsets=%s", __version__, workspace.root, sorted(toolsets.enabled)
+        "SDLC Forge %s ready; workspace=%s toolsets=%s tools listed=%d (follow phase: %s)",
+        __version__,
+        workspace.root,
+        sorted(toolsets.enabled),
+        len(toolsets.shown),
+        settings.toolsets_follow_phase,
     )
     return app

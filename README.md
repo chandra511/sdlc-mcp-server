@@ -83,6 +83,8 @@ there. Some calls are not limited:
 - going back is allowed, so a project in testing can still fix its design and regenerate code.
 
 `phase_tools` lists what can run now and when the rest unlocks. Refusals are recorded in the audit log.
+The tool list follows the same phases (see How it works inside), so the agent mostly sees only the
+tools that fit.
 Turning the rule off for a project (`policy_set require_phase_order false`) needs your confirmation
 and a reason.
 
@@ -114,8 +116,11 @@ answer releases the action.
 | Guidance | `prompts.py`, `playbooks/`, `standards/` | Prompts that walk the agent through each stage; playbooks and engineering standards |
 | Tests | `tests/` | Over 300 tests. The slow ones generate, install, test and deploy real applications |
 
-The agent loads only the tools it needs: profiles `@plan`, `@build`, `@operate` and `@all` switch toolsets
-on and off (`toolsets_enable`).
+The agent sees only the tools for the phase of the project it is working on. Of 267 tools, 60 are listed
+during inception and 107 during design; the build and delivery phases list 139 to 182. When the project
+moves to another phase, the list switches and the client is told. Toolsets the agent loads itself
+(`toolsets_enable`, or a profile such as `@build`) stay listed across switches. Setting
+`toolsets_follow_phase = false` lists a fixed set (`toolsets`) instead.
 
 ## Requirements
 
