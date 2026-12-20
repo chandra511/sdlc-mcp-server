@@ -1,5 +1,9 @@
 # SDLC Forge — an MCP server for the whole software delivery lifecycle
 
+> **This is the original design document and build roadmap, kept for history.** Everything in it has been
+> built. For what the server is and how to use it, see the [README](../README.md); for the current details,
+> see [reference.md](reference.md) and [tools.md](tools.md). Where this document differs, those are right.
+
 **Status:** Plan v0.1 (2026-11-29), implemented through Phase 9; updated 2026-12-12. This is the original design: where the shipped server differs, the README and `toolsets_list` are the reference.
 **Goal:** One MCP server that any MCP client (an AI agent or assistant) can use to take an application from idea to a release that clients or users can run, using the processes a typical software company follows: requirements, design, backend, frontend, database (SQLAlchemy + Alembic), testing, security, CI/CD, environments, deployment, release, handover, and operations.
 
