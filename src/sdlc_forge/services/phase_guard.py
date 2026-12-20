@@ -1,0 +1,145 @@
+"""Phase order: a tool that changes a project only runs once the project has reached that tool's phase.
+
+The agent can see every enabled tool, but it cannot jump ahead: generating code while the project is still in
+design, deploying before staging, or publishing a release before the release phase is refused with the phase
+the tool belongs to and how to get there (finish the current gate, then ``lifecycle_advance``).
+
+- Read-only tools (lists, status, validation, diagrams) run in every phase.
+- Tools without a ``project`` argument (``project_create``, ``doctor``, toolset switches) are not phase-bound.
+- Going back is allowed: a project in testing can still fix its design and regenerate code, because real
+  projects iterate. Only moving ahead of the lifecycle is refused.
+- Production is its own step: deploying, promoting or rolling back a protected environment (``prod`` by
+  default) waits for the release phase.
+
+The rule is on by default. A project can turn it off with ``policy_set require_phase_order false``, which
+relaxes a control and so needs the user's confirmation and a recorded reason; the server setting
+``policy.enforce_phase_order`` turns it off everywhere.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from sdlc_forge.services.common import PHASES
+
+#: The earliest phase in which each toolset's tools that change a project may run.
+TOOLSET_PHASE: dict[str, str] = {
+    "core": "inception",
+    "project": "inception",
+    "requirements": "inception",
+    "planning": "inception",
+    "docs": "inception",
+    "governance": "inception",
+    "tracker": "inception",
+    "vcs": "inception",  # the project folder is a git repository from the start
+    "architecture": "design",
+    "ux": "design",
+    "backend": "implementation",
+    "frontend": "implementation",
+    "database": "implementation",
+    "quality": "implementation",
+    "cicd": "implementation",
+    "containers": "implementation",
+    "environments": "implementation",
+    "security": "implementation",
+    "testing": "implementation",
+    "deploy": "staging",
+    "release": "staging",
+    "ops": "staging",
+    "handover": "staging",
+}
+
+#: Tools whose phase differs from their toolset's.
+TOOL_PHASE: dict[str, str] = {
+    # designed with the architecture (the design -> implementation gate checks them)
+    "threat_model_generate": "design",
+    "threat_add": "design",
+    "threat_update": "design",
+    "owasp_asvs_checklist": "design",
+    "slo_define": "design",
+    # test design starts from the stories' acceptance criteria, before there is code
+    "test_plan_generate": "design",
+    "test_cases_from_story": "design",
+    "acceptance_define": "design",
+    "acceptance_remove": "design",
+    # UAT happens on staging
+    "uat_checklist": "staging",
+    # local monitoring and licence checks are part of building the app
+    "observability_setup": "implementation",
+    "observability_up": "implementation",
+    "observability_down": "implementation",
+    "license_report": "implementation",
+    "version_bump": "implementation",
+    # environment databases hold data worth backing up only once there is a staging environment
+    "db_backup_env": "staging",
+    "db_restore_env": "staging",
+    # publishing and hotfixes act on what is released
+    "release_publish": "release",
+    "release_yank": "release",
+    "hotfix_start": "release",
+    "hotfix_finish": "release",
+}
+
+#: Tools that act on one environment, and the argument naming it. On a protected environment they wait for
+#: the release phase.
+ENV_ARGS: dict[str, str] = {
+    "deploy": "env",
+    "rollback": "env",
+    "promote": "to_env",
+    "env_up": "env",
+    "env_down": "env",
+    "db_restore_env": "env",
+}
+
+PROTECTED_PHASE = "release"
+
+
+def tool_phase(tool: str, toolset: str, args: Mapping[str, Any], protected_envs: list[str]) -> str:
+    """The earliest phase in which this call may run."""
+    phase = TOOL_PHASE.get(tool) or TOOLSET_PHASE.get(toolset, "inception")
+    arg = ENV_ARGS.get(tool)
+    if arg is not None:
+        env = args.get(arg, "prod" if arg == "to_env" else None)
+        if isinstance(env, str) and env in protected_envs:
+            phase = max(phase, PROTECTED_PHASE, key=PHASES.index)
+    return phase
+
+
+def refusal(tool: str, needed: str, project: str, current: str) -> str:
+    nxt = PHASES[PHASES.index(current) + 1]
+    return (
+        f"{tool} belongs to the {needed} phase, and project {project!r} is in {current}. "
+        f"Tools that change a project can't run ahead of its phase. Finish the {current} -> {nxt} gate "
+        f"(lifecycle_gates shows what is missing, flow_status the next tool), then lifecycle_advance. "
+        f"Read-only tools work in any phase; phase_tools lists what can run now."
+    )
+
+
+def allowed_now(tools: list[tuple[str, str, bool]], phase: str, protected_envs: list[str]) -> dict[str, Any]:
+    """Which tools that change a project can run in ``phase``, and when the others unlock.
+
+    ``tools`` holds (name, toolset, read_only) for every enabled tool that takes a ``project`` argument."""
+    idx = PHASES.index(phase)
+    now: dict[str, list[str]] = {}
+    later: dict[str, list[str]] = {}
+    for name, toolset, read_only in sorted(tools):
+        if read_only:
+            continue
+        need = tool_phase(name, toolset, {}, protected_envs)
+        if PHASES.index(need) <= idx:
+            now.setdefault(toolset, []).append(name)
+        else:
+            later.setdefault(need, []).append(name)
+    notes = [
+        f"{t} on {', '.join(protected_envs)} waits for the {PROTECTED_PHASE} phase"
+        for t in ENV_ARGS
+        if any(t in names for names in now.values()) and PHASES.index(PROTECTED_PHASE) > idx
+    ]
+    return {
+        "phase": phase,
+        "can_run_now": now,
+        "unlocks_later": {p: later[p] for p in PHASES if p in later},
+        "notes": notes,
+        "read_only_tools": "always available",
+    }

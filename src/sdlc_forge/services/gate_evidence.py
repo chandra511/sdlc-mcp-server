@@ -28,6 +28,7 @@ PROJECT_POLICY_DEFAULTS: dict[str, Any] = {
     "dr_drill_max_age_days": 30,
     "require_handover": True,
     "require_dast": True,
+    "require_phase_order": True,
 }
 
 

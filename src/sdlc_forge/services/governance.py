@@ -97,6 +97,7 @@ def policy_get(project: Project) -> dict[str, Any]:
             "dr_drill_max_age_days": "how recent that drill must be",
             "require_handover": "a complete handover package required to enter maintenance",
             "require_dast": "a DAST scan with no open high-risk issues required to enter release",
+            "require_phase_order": "tools that change the project run only once it reaches their phase",
         },
     }
 

@@ -54,6 +54,9 @@ class PolicySettings(BaseModel):
         default_factory=lambda: ["deploy:prod", "git_push", "db_downgrade", "release_publish"]
     )
     confirmation_ttl_seconds: int = 300
+    # Tools that change a project run only once it has reached their phase (services/phase_guard.py).
+    # A project can opt out with policy_set require_phase_order false (needs confirmation).
+    enforce_phase_order: bool = True
 
 
 class RunnerSettings(BaseModel):

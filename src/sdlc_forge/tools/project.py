@@ -93,6 +93,31 @@ def register(app: App) -> None:
         with app.db.session() as s:
             return svc.status(s, project)
 
+    @ts.tool("project", title="Tools allowed in the current phase", read_only=True, idempotent=True)
+    def phase_tools(project: str) -> dict[str, Any]:
+        """Which tools that change this project can run in its current phase, by toolset, and the phase in
+        which each other one unlocks. Tools can't run ahead of the project's phase (going back is fine);
+        read-only tools always run. Advance with lifecycle_gates and lifecycle_advance."""
+        import inspect
+
+        from sdlc_forge.services import gate_evidence, phase_guard
+
+        with app.db.session() as s:
+            p = get_project(s, project)
+            phase, enforced = p.phase, bool(gate_evidence.project_policy(p)["require_phase_order"])
+        tools = [
+            (spec.name, t.name, bool(spec.annotations and spec.annotations.read_only_hint))
+            for t in ts.toolsets.values()
+            if t.name in ts.enabled
+            for spec in t.tools
+            if "project" in inspect.signature(spec.fn).parameters
+        ]
+        out = phase_guard.allowed_now(tools, phase, app.settings.policy.protected_envs)
+        out["enforced"] = enforced and app.settings.policy.enforce_phase_order
+        if not out["enforced"]:
+            out["notes"].append("phase order is not enforced for this project; every tool runs")
+        return out
+
     @ts.tool("project", title="Show phase gates", read_only=True, idempotent=True)
     def lifecycle_gates(project: str | None = None, evaluate_next: bool = True) -> dict[str, Any]:
         """The exit criteria for every lifecycle transition. With a project, also evaluates the gate for its
@@ -167,5 +192,5 @@ def register(app: App) -> None:
 
     @ts.tool("project", title="List stack presets", read_only=True, idempotent=True)
     def stack_presets_list() -> dict[str, Any]:
-        """Technology stacks a project can be created with. Code generation for them arrives in Phases 3-4."""
+        """Technology stacks a project can be created with (docs/stack-packs.md: what each generates)."""
         return {"default": svc.DEFAULT_PRESET, "presets": svc.STACK_PRESETS}

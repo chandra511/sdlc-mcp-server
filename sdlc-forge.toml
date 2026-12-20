@@ -21,6 +21,7 @@ coverage_min = 80
 block_on_severity = "high"
 require_confirmation = ["deploy:prod", "git_push", "db_downgrade", "release_publish"]
 confirmation_ttl_seconds = 300
+enforce_phase_order = true      # tools that change a project wait for its phase (docs/reference.md)
 
 [runner]
 default_timeout_seconds = 600

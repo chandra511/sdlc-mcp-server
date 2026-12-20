@@ -16,7 +16,7 @@ correct and repeatable:
 ```mermaid
 flowchart LR
     You([You]) <--> Agent["AI agent<br/>(any MCP client)"]
-    Agent <-- "MCP: 266 tools,<br/>prompts, resources" --> Forge["SDLC Forge server"]
+    Agent <-- "MCP: 267 tools,<br/>prompts, resources" --> Forge["SDLC Forge server"]
     Forge --> WS[("Workspace<br/>one folder per project:<br/>code, docs, CI, compose")]
     Forge --> DB[("State database<br/>requirements, stories, gates,<br/>test runs, scans, audit log")]
     Forge --> Tools["Real tools<br/>python, node, docker, git,<br/>alembic, trivy, kubectl ..."]
@@ -68,6 +68,23 @@ examples:
 - the staging deploy is healthy and UAT is signed off.
 
 A failing rule says what is missing and which tool fixes it.
+
+### Phase order: the agent can't jump ahead
+
+Tools belong to phases too. A tool that changes a project only runs once the project has reached that
+tool's phase. For example:
+- generating code waits for implementation;
+- deploying to staging waits for staging;
+- deploying to production and publishing a release wait for release.
+
+A call made too early is refused. The refusal says which phase the tool belongs to and how to get
+there. Some calls are not limited:
+- read-only tools (lists, status, validation, diagrams) run in any phase;
+- going back is allowed, so a project in testing can still fix its design and regenerate code.
+
+`phase_tools` lists what can run now and when the rest unlocks. Refusals are recorded in the audit log.
+Turning the rule off for a project (`policy_set require_phase_order false`) needs your confirmation
+and a reason.
 
 Some decisions are always yours, never the agent's:
 - sign-offs, requirement approval and release approval;

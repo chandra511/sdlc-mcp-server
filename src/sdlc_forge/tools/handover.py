@@ -101,6 +101,7 @@ def register(app: App) -> None:
             "dr_drill_max_age_days",
             "require_handover",
             "require_dast",
+            "require_phase_order",
         ],
         value: str,
         reason: str,

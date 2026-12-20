@@ -190,7 +190,11 @@ class FakeGitHub:
 def gh_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
     for var in ("SDLC_CONFIG", "SDLC_TOOLSETS", "SDLC_WORKSPACE_ROOT", "SDLC_DATABASE_URL"):
         monkeypatch.delenv(var, raising=False)
-    return load_settings(workspace_root=tmp_path / "ws", providers={"tracker": "github"})
+    return load_settings(
+        workspace_root=tmp_path / "ws",
+        providers={"tracker": "github"},
+        policy={"enforce_phase_order": False},  # tools run on a project that stays in inception
+    )
 
 
 @pytest.fixture

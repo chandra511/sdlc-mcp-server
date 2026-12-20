@@ -16,7 +16,11 @@ from sdlc_forge.core.workspace import Workspace
 def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Settings:
     for var in ("SDLC_CONFIG", "SDLC_TOOLSETS", "SDLC_WORKSPACE_ROOT", "SDLC_DATABASE_URL"):
         monkeypatch.delenv(var, raising=False)
-    return load_settings(workspace_root=tmp_path / "ws")
+    s = load_settings(workspace_root=tmp_path / "ws")
+    # Most tests exercise one tool on a project that stays in "inception"; the phase-order rule itself, and
+    # a delivery that walks the phases with it on, are tested in test_phase_order.py.
+    s.policy.enforce_phase_order = False
+    return s
 
 
 @pytest.fixture

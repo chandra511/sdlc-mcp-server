@@ -167,6 +167,15 @@ class ToolsetManager:
             annotations=spec.annotations,
         )
 
+    def find(self, name: str) -> tuple[str, ToolSpec] | None:
+        """The enabled tool called ``name`` and its toolset."""
+        for ts in self.toolsets.values():
+            if ts.name in self.enabled:
+                for spec in ts.tools:
+                    if spec.name == name:
+                        return ts.name, spec
+        return None
+
     def _validate(self, names: list[str]) -> list[str]:
         names = expand(names)
         unknown = [n for n in names if n not in self.toolsets]

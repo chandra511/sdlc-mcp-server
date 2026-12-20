@@ -54,6 +54,29 @@ acceptance criteria and approval on every MUST, NFRs for performance/security/av
 **design -> implementation** (see Design), and the later gates described in their sections below. A failing
 rule says what is missing; only the user can override a gate, with a recorded reason.
 
+### Phase order
+
+A tool that changes a project runs only once the project has reached the tool's phase
+(`services/phase_guard.py`). The rule is checked in a server middleware before the tool runs, and a
+refused call is recorded in the audit log.
+
+| Earliest phase | Tools that change a project |
+|---|---|
+| inception | `project`, `requirements`, `planning`, `vcs`, `docs`, `governance`, `tracker` |
+| design | `architecture`, `ux`; threat model and ASVS checklist; SLOs; test plans, test cases and acceptance scenarios |
+| implementation | `backend`, `frontend`, `database`, `quality`, `cicd`, `containers`, `environments`, `security` scans, `testing` runs and defects; local monitoring; licence report; `version_bump` |
+| staging | `deploy`, `release`, `ops`, `handover`; UAT checklist; environment database backup and restore |
+| release | `release_publish`, `release_yank`, hotfixes, and any deploy, promote, rollback or env up/down on a protected environment (`prod` by default) |
+
+- **Not limited:** read-only tools, and tools without a `project` argument (`project_create`, `doctor`,
+  toolset switches).
+- **Going back:** allowed. A later phase can still use an earlier phase's tools.
+- **What can run now:** `phase_tools` lists the tools available in the project's phase, by toolset, and
+  the phase in which each other one unlocks.
+- **Turning it off:** `policy_set require_phase_order false` turns the rule off for one project. That
+  relaxes a control, so it needs confirmation and a reason. The server setting
+  `policy.enforce_phase_order = false` turns it off everywhere.
+
 ## Design: architecture, data model, API, UX
 
 | Toolset | Tools |
