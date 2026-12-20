@@ -59,4 +59,10 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    // designed field patterns are compiled at run time; they come from the data model, never from a user,
+    // and the design tools reject patterns that can backtrack exponentially (unsafe-pattern)
+    files: ["src/meta.ts"],
+    rules: { "security/detect-non-literal-regexp": "off" },
+  },
 );

@@ -63,6 +63,8 @@ export function checkValue(name: string, spec: FieldRule, value: unknown): void 
   const text = String(value);
   if (spec.min_length !== undefined && text.length < spec.min_length)
     throw new DomainValidationError(`${name}: ${what} must be at least ${spec.min_length} characters`);
+  // The pattern comes from the app's data model, where the design tools reject patterns that can backtrack
+  // exponentially; it never comes from a user (see the exception in eslint.security.mjs).
   if (spec.pattern && !new RegExp(`^(?:${spec.pattern})$`).test(text))
     throw new DomainValidationError(`${name}: ${what} has the wrong format`);
 }

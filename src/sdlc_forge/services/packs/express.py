@@ -61,6 +61,7 @@ STATIC: list[tuple[str, str]] = [
     ("tests/helpers.ts.j2", "tests/helpers.ts"),
     ("tests/health.test.ts.j2", "tests/health.test.ts"),
     ("tests/migrations.test.ts.j2", "tests/migrations.test.ts"),
+    ("tests/rules.test.ts.j2", "tests/rules.test.ts"),
 ]
 AUTH_STATIC: list[tuple[str, str]] = [
     ("src/core/security.ts.j2", "src/core/security.ts"),

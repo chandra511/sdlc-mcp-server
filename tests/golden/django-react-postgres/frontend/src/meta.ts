@@ -154,6 +154,8 @@ export function ruleError(field: FieldMeta, value: unknown): string | null {
   }
   const text = String(value);
   if (field.minLength !== undefined && text.length < field.minLength) return `At least ${field.minLength} characters`;
+  // The pattern comes from the app's data model, where the design tools reject patterns that can backtrack
+  // exponentially; it never comes from a user (see the exception in eslint.security.mjs).
   if (field.pattern && !new RegExp(`^(?:${field.pattern})$`).test(text)) return "Wrong format";
   return null;
 }

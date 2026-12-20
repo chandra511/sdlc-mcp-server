@@ -16,6 +16,7 @@ from mcp import Client
 from sdlc_forge.app import App
 from sdlc_forge.db.models import Project, ScanRun, TestRun
 from sdlc_forge.services import findings as fnd
+from sdlc_forge.services import gate_evidence as ev
 from sdlc_forge.services.common import get_project
 
 from .test_phase3_backend import _design, call, fails
@@ -60,6 +61,23 @@ def _evidence(app: App, slug: str, *, ok: bool = True, coverage: float = 92.0) -
             s.add(ScanRun(project_id=p.id, category=cat, tool="x", target="repo", ok=True, summary={}))
 
 
+def write_stubbed_endpoints(app: App, slug: str) -> None:
+    """Stand in for the developer: replace each generated 501 stub line with code that returns."""
+    for f in (app.workspace.project_dir(slug) / "backend").rglob("*"):
+        if f.suffix not in (".py", ".ts") or "node_modules" in f.parts or ".venv" in f.parts:
+            continue
+        lines = f.read_text(encoding="utf-8").splitlines(keepends=True)
+        if not any(ev.STUB_MARKER in line for line in lines):
+            continue
+        out = []
+        for line in lines:
+            if ev.STUB_MARKER in line:
+                indent = line[: len(line) - len(line.lstrip())]
+                line = f"{indent}return None\n" if f.suffix == ".py" else f"{indent}return;\n"
+            out.append(line)
+        f.write_text("".join(out), encoding="utf-8")
+
+
 async def test_gates_follow_the_evidence(app: App) -> None:
     async with Client(app.server) as c:
         slug = await _design(c)
@@ -69,9 +87,16 @@ async def test_gates_follow_the_evidence(app: App) -> None:
         await _to_implementation(c, slug)
 
         gate = (await call(c, "lifecycle_gates", project=slug))["next_gate"]
-        assert failing(gate) == {"lint-clean", "typecheck-clean", "unit-tests-green", "coverage"}
+        assert failing(gate) == {
+            "lint-clean",
+            "typecheck-clean",
+            "unit-tests-green",
+            "coverage",
+            "endpoints-implemented",  # the designed custom endpoint is still the generated stub
+        }
         assert gate["results"][1]["evidence"] == {"backend": "never run", "frontend": "never run"}
 
+        write_stubbed_endpoints(app, slug)  # the developer writes the custom endpoint
         _evidence(app, slug, ok=True, coverage=61.0)
         gate = (await call(c, "lifecycle_gates", project=slug))["next_gate"]
         assert failing(gate) == {"coverage"}
@@ -288,6 +313,7 @@ async def test_quality_pipeline_end_to_end(app: App) -> None:
         sbom = await call(c, "sbom_generate", project=slug)
         assert sbom["backend"]["components"] > 30 and sbom["frontend"]["components"] > 100
 
+        write_stubbed_endpoints(app, slug)
         await _to_implementation(c, slug)
         for phase in ("testing", "staging"):
             res = await call(c, "lifecycle_advance", project=slug, to_phase=phase)

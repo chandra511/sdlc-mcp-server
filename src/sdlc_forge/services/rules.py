@@ -294,6 +294,16 @@ def validate(ent: Any, by_name: dict[str, Any]) -> list[dict[str, Any]]:
                 issues.append(
                     _issue("error", "bad-pattern", ent.name, f"{n}: pattern does not compile: {exc}")
                 )
+            if unsafe_pattern(f["pattern"]):
+                issues.append(
+                    _issue(
+                        "error",
+                        "unsafe-pattern",
+                        ent.name,
+                        f"{n}: a repeated group that itself repeats (e.g. (a+)+) can take exponential "
+                        "time on some inputs; rewrite it without nested repetition",
+                    )
+                )
             if re.search(r"\(\?P?<[^=!]|\(\?[aiLmsux]", f["pattern"]):
                 issues.append(
                     _issue(
@@ -612,3 +622,12 @@ def project_metadata(entities: list[Any]) -> dict[str, Any]:
         if m.pop("active"):
             out[e.name] = m
     return out
+
+
+# A group whose content repeats, itself repeated: (a+)+, (\w*)*, (x+){2,}. Such patterns can backtrack
+# exponentially (ReDoS). Generated code compiles designed patterns at run time, so they must not be.
+_NESTED_REPEAT = re.compile(r"\((?:[^()\\]|\\.)*(?:[+*]|\{\d*,\d*\})\)(?:[+*]|\{\d*,\d*\})")
+
+
+def unsafe_pattern(pattern: str) -> bool:
+    return bool(_NESTED_REPEAT.search(pattern))

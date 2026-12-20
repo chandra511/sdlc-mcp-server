@@ -666,15 +666,15 @@ def openapi_schemas(s: Session, project: Project) -> dict[str, Any]:
         writable = [c for c in visible if is_writable(c, "create")]
         updatable = [c for c in visible if is_writable(c, "update")]
         if any(is_secret(c["name"]) for c in cols):
-            writable.append(
-                {
-                    "name": "password",
-                    "type": "string",
-                    "max_length": 128,
-                    "nullable": False,
-                    "description": "Plain-text password (min 8 characters); stored hashed",
-                }
-            )
+            password = {
+                "name": "password",
+                "type": "string",
+                "max_length": 128,
+                "nullable": False,
+                "description": "Plain-text password (min 8 characters); stored hashed",
+            }
+            writable.append(password)
+            updatable.append(password)  # every backend lets an update set a new password
         cols = visible
         links = {
             m2m_ids_field(r): {

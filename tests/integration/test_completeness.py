@@ -16,6 +16,7 @@ from sdlc_forge.services import gate_evidence as ev
 from sdlc_forge.services.common import get_project
 
 from .test_phase3_backend import call
+from .test_phase5_quality import write_stubbed_endpoints
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -52,8 +53,12 @@ async def test_a_stubbed_endpoint_blocks_until_it_is_written(app: App) -> None:
 
         # the agent writes the endpoint: the marker goes, the check passes
         path = app.workspace.project_dir(slug) / "backend" / where.split(":")[0]
-        text = path.read_text(encoding="utf-8").replace(ev.STUB_MARKER, "archived in the note service")
+        # a comment-only edit does not count; replacing the refusing line does
+        text = path.read_text(encoding="utf-8").replace("# TODO: implement", "# implemented")
         path.write_text(text, encoding="utf-8")
+        with app.db.session() as s:
+            assert not ev.endpoints_implemented(s, get_project(s, slug))[0]
+        write_stubbed_endpoints(app, slug)
         with app.db.session() as s:
             assert ev.endpoints_implemented(s, get_project(s, slug))[0]
 
@@ -74,3 +79,20 @@ def test_tool_reference_is_current() -> None:
         check=False,
     )
     assert res.returncode == 0, res.stdout + res.stderr
+
+
+async def test_patterns_that_can_backtrack_exponentially_are_refused(app: App) -> None:
+    async with Client(app.server) as c:
+        slug = (await call(c, "project_create", name="Pattern Check", init_git=False))["slug"]
+        field = {"name": "code", "type": "string", "pattern": "([a-z]+)+", "example": "abc"}
+        out = await call(c, "data_model_define", project=slug, entities=[{"name": "Item", "fields": [field]}])
+        issues = out.get("issues") or out.get("validation", {}).get("issues") or []
+        if not issues:
+            issues = (await call(c, "data_model_validate", project=slug))["issues"]
+        assert any(i["rule"] == "unsafe-pattern" for i in issues), issues
+        ok = {**field, "pattern": "[A-Z]{2}[0-9]{4}", "example": "AB1234"}
+        await call(
+            c, "data_model_define", project=slug, entities=[{"name": "Item", "fields": [ok]}], replace=True
+        )
+        issues = (await call(c, "data_model_validate", project=slug))["issues"]
+        assert not any(i["rule"] == "unsafe-pattern" for i in issues), issues

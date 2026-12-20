@@ -115,8 +115,9 @@ def typecheck_clean(s: Session, p: Project) -> tuple[bool, Any]:
     return _scans_ok(s, p, "typecheck")
 
 
-# The line every backend generator puts in an endpoint it can only stub (custom, non-CRUD endpoints).
-STUB_MARKER = "TODO: implement (designed in docs/api/openapi.yaml)"
+# Every backend generator stubs a custom (non-CRUD) endpoint with a line that refuses the request with
+# 501 and this message; once that line is gone the endpoint does something, comment or not.
+STUB_MARKER = "Not implemented yet: "
 _SOURCE_SUFFIXES = (".py", ".ts", ".js")
 _SKIP_DIRS = {".venv", "node_modules", "dist", "build", "__pycache__", "migrations", "tests"}
 

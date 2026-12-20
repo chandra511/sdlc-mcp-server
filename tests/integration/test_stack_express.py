@@ -237,7 +237,7 @@ async def test_express_backend_works_end_to_end(app: App) -> None:
         assert res["results"]["failed"] == 0 and res["results"]["total"] >= 50
         assert res["coverage_percent"] >= 80
         check = await call(c, "backend_openapi_check", project=slug)
-        assert check["in_sync"], check
+        assert check["in_sync"], {k: v for k, v in check.items() if v}
         lint = await call(c, "quality_lint", project=slug)
         assert lint["backend"]["errors"] == 0 and lint["backend"]["problems"] == 0, lint
         assert (await call(c, "quality_typecheck", project=slug))["backend"]["ok"]
